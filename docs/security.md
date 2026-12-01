@@ -83,12 +83,6 @@ python3 oko-tail.py --serve 9120
 Use your proxy's actual address and public hostname. With Docker, pass the variables to the
 container and mount the secret file read-only at the configured path. To rename the secret
 header, set `OKO_TAIL_PROXY_SECRET_HEADER` on oko-tail and change the proxy to match.
-`--check` reports the secret as `set`, `missing` or `off` (not configured), never its value,
-and warns if the file is configured without `OKO_TAIL_AUTH_HEADER`, leaving the secret inert.
-Do not use leading spaces or tabs in the secret: HTTP header parsing strips them, so they cannot
-match the file. Only trailing CR/LF bytes are stripped from the file; other bytes must match exactly.
-Missing, unreadable or empty files reject forward auth; rotating the file takes effect on the next
-request. Already-open `/events` streams survive a secret rotation until reconnect. Basic auth, if
-also enabled, remains an independent login. The JSON API still requires an allowed Host and
-same-origin JSON POSTs; framing is still denied. Leave the secret-file setting unset to keep
-the existing forward-auth behavior.
+`--check` should then show the secret as `set`. The file rules above (no leading spaces or tabs,
+only trailing CR/LF stripped, missing or empty files reject forward auth) apply here too.
+Leave the secret-file setting unset to keep the existing forward-auth behavior.

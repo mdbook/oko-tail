@@ -37,22 +37,23 @@ sessions, and setups without the plugin, fall back to the gateway's REST API, wh
 
 ### Steer delivery ownership
 
-The command plugin (not included here) owns the held-message pump and runtime cancellation. `accepted`
-means received, `held` means queued, and `done: finished` means the command handler finished, not that a
-steer was applied to model context. A queue item disappearing can mean applied, cancelled or lost during
-a stop-before-delivery race. The HTTP run API's `accepted` steer response is likewise not an application ack.
-This viewer therefore persists an **application unconfirmed** receipt before sending a steer, removes it
-from the ordinary auto-send queue immediately, and never retries it on Stop, poll failure or reload.
-Only the user dismisses it after checking the transcript. This prevents silent loss and client-side duplicate
-recovery without pretending the existing protocol supports exactly-once runtime delivery. Separate identical
-steers keep separate receipts; text matching is not an identity or delivery acknowledgement.
-If a socket send fails after connecting, delivery is uncertain; the server does not fall back to REST and
-send the same command again. Only a connection failure before sending allows that fallback.
+The command plugin (not included here) decides when held messages run and handles cancellation.
+`accepted` means the steer was received, `held` means it's queued, and `done: finished` means the
+command handler finished. None of them mean the steer reached the model's context. A queue item that
+disappears may have been applied, cancelled, or lost when a stop arrived before delivery. The HTTP run
+API's `accepted` reply to a steer doesn't confirm it was applied either.
 
-Runtime pump changes (retain undelivered steers on cancellation, and acknowledge application by stable ID)
-belong to the compatible command-plugin/gateway maintainer. Deployment and runtime verification belong to
-the operator after independent review; the viewer cannot repair an external pump or verify application
-from queue snapshots alone.
+So oko's tail saves an **application unconfirmed** receipt before it sends a steer, takes the steer out
+of the normal auto-send queue right away, and never retries it on Stop, a failed poll or a reload. You
+dismiss the receipt yourself after checking the transcript. That way a steer is never silently lost or
+sent twice by the page, though the protocol still can't promise exactly-once delivery. Two identical
+steers get two receipts; matching text doesn't count as proof of delivery.
+If a socket send fails after connecting, delivery is uncertain, so the server doesn't send the same
+command again over REST. It only falls back to REST when the connection fails before anything is sent.
+
+Keeping undelivered steers through a cancellation, or confirming application by a stable ID, needs
+changes in the command plugin or the gateway. oko's tail can't fix that from its side, and it can't tell
+from queue snapshots alone whether a steer was applied.
 
 ## Live progress for turns you didn't send
 
@@ -92,8 +93,6 @@ plugins:
 Without that flag the plugin still reports waiting and writing, but hermes never hands plugins the
 reasoning text, so the stage goes straight from waiting to writing and *thinking* never appears.
 
-Things worth knowing:
-
 - Registering a stream observer makes hermes stream turns it would otherwise run without streaming.
   That is what makes the progress visible, and it is the same path the page's own live view uses.
 - Without the plugin, nothing breaks. The status line falls back to the database's phase, exactly as
@@ -126,7 +125,8 @@ is a small hermes plugin that lets the agent, and anything watching it, see the 
   should check: the file outlives the plugin, so a `ts` older than the gateway's start means nobody is
   writing it anymore; and `/compress` doesn't update it, since hermes summarizes through auxiliary calls.
 - **The nudge.** Once a session's count passes `seam_tokens`, the plugin adds one line to each turn,
-  telling the agent where it stands and to reset at its next clean seam. hermes injects it for that turn
+  telling the agent where it stands and to reset at its next clean break (current task done, nothing
+  in flight). hermes injects it for that turn
   only, so it never piles up in the transcript. Past `ceiling_tokens` the wording turns urgent.
 
 The plugin never resets or compresses anything by itself. The agent picks the moment; what a reset looks

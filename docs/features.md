@@ -12,11 +12,10 @@
   without a renderer, or a result shape its renderer doesn't recognize, keeps the generic view. To add
   one, map a tool name to a function that returns `{node, plain, used}`, or `null` to fall back.
   Each turn's tally names its slowest tool call when one dominated.
-- **Nothing is lost to trimming.** Long messages, reasoning and tool args are clipped for a readable
-  page (`--width`, see [Configuration](configuration.md)), but a clipped one carries a "show full" toggle that swaps the clipped
-  rendering for the untruncated text in place, in the same style, no extra request, no second copy
-  below it. A clipped queued message gets its full text in a tooltip instead, to keep that one-line
-  list compact.
+- **Nothing is lost to trimming.** Long messages, reasoning and tool args are clipped to keep the page
+  readable (`--width`, see [Configuration](configuration.md)). A clipped one has a "show full" toggle
+  that swaps in the full text in place, in the same style, without another request or a second copy.
+  A clipped queued message shows its full text in a tooltip instead, so the one-line queue stays compact.
 - **Live progress.** Turns sent from the page stream token by token: reasoning, reply text and the
   current tool. Turns started anywhere else (a chat platform, cron, the CLI) appear step by step, with
   a status line showing whether the agent is waiting on the model or running a tool, and with the
@@ -28,9 +27,10 @@
   edit or remove it, *steer now* to add it to the running turn, or *interrupt* to stop the turn and
   send it immediately. Queued messages survive a reload and go out one at a time.
   The main session's backend queue is also shown; a failed poll keeps its last snapshot marked stale.
-  Steers (including typed `/steer`) remain as **application unconfirmed** receipts across Stop, reconnect
-  and reload. They are never automatically resent: receipt/queue acknowledgements do not prove application.
-  Check the transcript before dismissing a receipt or manually sending again. Image messages cannot steer.
+  Steers (including a typed `/steer`) stay on the page as **application unconfirmed** receipts through
+  Stop, reconnects and reloads. They're never resent automatically, since neither the receipt nor the
+  queue proves the agent applied the steer. Check the transcript before dismissing a receipt or sending
+  it again by hand. Image messages can't steer.
 - **Stop any turn.** Stop (or `Esc` `Esc`) uses the agent's own `/stop`, so it works on any turn in
   the main session, wherever it started. Without the [command socket](plugins.md#the-command-socket), it works
   on turns sent from the page.
