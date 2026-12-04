@@ -1741,6 +1741,7 @@ def share_page(copy, nonce):
     data = json.dumps(copy).replace("<", "\\u003c")
     return ('<!doctype html><html lang=en data-theme=shelf-dark><meta charset=utf-8>'
             '<meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name=color-scheme content=dark>'
+            f'<link rel=icon href="data:image/svg+xml,{quote(web("favicon.svg"))}">'
             f'<title>{html.escape(copy["title"])}</title><style>{css}</style><body class=ob><script type=module nonce="{nonce}">'
             f'{web("view.js")}\nmount(document.body,{{frozen:{data}}});</script>')
 
@@ -2528,6 +2529,7 @@ def selftest_share(A):
         con.commit()
         code, h, text = hit("/s/" + sid, headers={})
         assert code == 200 and "reply" in text and "EDITED" not in text and "T</script>" not in text             # frozen, escaped
+        assert '<link rel=icon href="data:image/svg+xml,' in text
         csp = " ".join(h.get_all("Content-Security-Policy"))
         assert "default-src 'none'" in csp and "sandbox" in csp and "connect-src" not in csp and "allow-same-origin" not in csp
         assert "noindex" in h["X-Robots-Tag"] and h["Referrer-Policy"] == "no-referrer" and h["Cache-Control"] == "no-store"
