@@ -289,6 +289,11 @@ try:
         pg.mouse.wheel(0, 99999); pg.wait_for_timeout(300)
         ev("handle({rows:[%s],gateway:true})" % tall(914)); pg.wait_for_timeout(400)
         assert ev("atBottom()")
+        # the jump button reaches the newest row, though the rows on the way only get their real height as it passes them
+        ev("scrollTo(0,0)"); pg.wait_for_timeout(300)
+        ev("handle({rows:[%s],gateway:true})" % ",".join(tall(i) for i in range(915, 920))); pg.wait_for_timeout(300)
+        ev("jump.click()"); pg.wait_for_timeout(1500)   # it bobs, so playwright never finds it still
+        assert ev("document.documentElement.scrollHeight-scrollY-innerHeight") < 2
         # fenced code is coloured by language, labelled, and the copy button still copies plain text
         assert ev("document.querySelector('.mdpre').dataset.lang") == "python"
         assert ev("[...document.querySelectorAll('.mdpre span:not(.cpt)')].map(x=>x.className).join()") == "hk,hc,hk,hs"

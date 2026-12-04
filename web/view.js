@@ -135,12 +135,12 @@ const dayKey=ts=>new Date(ts*1000).toDateString();
 const dayLabel=ts=>new Date(ts*1000).toLocaleDateString([],{weekday:'long',month:'long',day:'numeric'});
 const hue=s=>{let h=0;for(const c of s||'')h=(h*31+c.charCodeAt(0))%360;return h};
 const atBottom=()=>vH()+scY()>=SC.scrollHeight-80;
-const toBottom=()=>scrollToY(SC.scrollHeight);
+const toBottom=how=>{pinned=true;scrollToY(SC.scrollHeight,how)};
 // Follow the log while you're at the bottom. A flag, not atBottom() at update time: off-screen rows lay out at a
 // placeholder height (content-visibility), so the page keeps growing after toBottom(); only scrolling UP unpins.
 let pinned=true, lastY=scY();
 SCE.addEventListener('scroll',()=>{const y=scY();if(atBottom())pinned=true;else if(y<lastY-2)pinned=false;lastY=y},{passive:true,...SIG});
-observe(()=>{if(pinned&&!atBottom())toBottom()},EMBED?log:B);
+observe(()=>{if(pinned)toBottom()},EMBED?log:B);
 const nlines=s=>s.split('\n').length;
 const isObj=v=>v&&typeof v==='object'&&!Array.isArray(v);
 const empty=v=>v==null||v===''||(Array.isArray(v)&&!v.length)||(isObj(v)&&!Object.keys(v).length);
@@ -790,7 +790,7 @@ function showJump(){
   jump.classList.toggle('unseen',unseen>0);
   jump.textContent=unseen?unseen+(unseen>1?' new steps':' new step')+' below':FZ?'Jump to the end':'Jump to latest';
 }
-jump.onclick=()=>{scrollToY(SC.scrollHeight,smooth);unseen=0;showJump()};
+jump.onclick=()=>{toBottom(smooth);unseen=0;showJump()};
 SCE.addEventListener('scroll',showJump,{passive:true,...SIG});
 
 // ---- live: the streamed turn (only for turns sent from this page) renders as a ghost row until hermes
