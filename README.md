@@ -133,6 +133,7 @@ More screenshots and the full [feature guide](docs/features.md) are in the docs.
 - [Configuration](docs/configuration.md): every environment variable and flag.
 - [Running it as a service](docs/running.md): systemd, Docker and updates.
 - [Security](docs/security.md): HTTPS, logins, proxies and allowed hosts.
+- [Sharing](docs/sharing.md): read-only links to a session.
 - [Plugins](docs/plugins.md): the optional hermes plugins and the command socket.
 - [Troubleshooting](docs/troubleshooting.md): missing data, an offline input box.
 - [Development](docs/development.md): tests, endpoints and screenshots.

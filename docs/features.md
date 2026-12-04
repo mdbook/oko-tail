@@ -57,6 +57,8 @@
   approval, read straight from `$HERMES_HOME`. With the [command socket](plugins.md#the-command-socket),
   staged writes approve or reject in one click, and when a shell command has been waiting a while
   a bar above the input box offers the agent's own `/approve` (once or for the session) and `/deny` (turn it off with `OKO_TAIL_APPROVE_BAR=off`). "Always" stays a typed command on purpose.
+- **Share a session** as a read-only snapshot at its own link, with a preview first. Off until you
+  [turn it on](sharing.md).
 - **Navigation and notifications.** A session switcher, search across the whole session, compaction
   markers, labels on failed turns, and a desktop notification when a reply lands. The browser tab
   follows along too: the title carries the status line and the icon gets a dot (amber busy, blue

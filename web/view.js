@@ -14,17 +14,20 @@
 //   storePrefix  localStorage key prefix (default 'oko.')
 //   readOnly   a hint string: watch only. The composer is disabled with the hint as its placeholder, and every
 //              action (send, stop, steer, commands) reports the hint instead of posting
+//   frozen     {title, agent, saved, rows}: a shared copy (docs/sharing.md). Draws those rows and nothing else: no stream,
+//              no requests, no composer, no panels
 // Returns {seek(id), destroy()}.
 export function mount(HOST,OPT={}){
 const EMBED=HOST!==document.body;
 const R=EMBED?HOST.shadowRoot||HOST.attachShadow({mode:'open'}):document;   // where ids resolve and focus lives
 const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e};
-const CFG=OPT.cfg||JSON.parse(document.getElementById('cfg').textContent); // {session, main, agent, ms, sessions:[{id,source,title,last}], peers, owner, brand}
+const FZ=OPT.frozen;                          // a shared copy: every request the view could make ends here
+const CFG=FZ?{session:'copy',agent:FZ.agent,sessions:[],approve_bar:false}:OPT.cfg||JSON.parse(document.getElementById('cfg').textContent); // {session, main, agent, ms, sessions:[{id,source,title,last}], peers, owner, brand}
 const AG=CFG.agent||'hermes';                // what this install calls its agent
 const cur=CFG.session;                       // the session this view watches ('*' = every session)
 const SINGLE=cur!=='*';
 const BASE=OPT.base||'', SP=OPT.storePrefix||'oko.';
-const F=(p,init)=>(OPT.fetch||fetch)(BASE+(p[0]==='/'?p.slice(1):p),init);
+const F=(p,init)=>FZ?Promise.reject(Error('read-only copy')):(OPT.fetch||fetch)(BASE+(p[0]==='/'?p.slice(1):p),init);
 const qs=u=>SINGLE?u+(u.includes('?')?'&':'?')+'session='+encodeURIComponent(cur):u;
 const sessHref=id=>OPT.href?OPT.href(id):EMBED?'#':'?session='+encodeURIComponent(id);
 // everything mount() starts, so destroy() can stop it
@@ -72,7 +75,7 @@ function skeleton(){
     ['c','Write a message'],['t','Tokens: context, biggest items, model'],['b','Memory, skills, cron, approvals'],['g / G','Top / latest'],
     ['Esc','Close, or leave the message box'],['Esc Esc','Stop the running turn'],['Ctrl Esc Esc','Interrupt it now (either cancellation path)'],['?','This list']];
   const dl=h('dl');
-  for(const [k,d] of keys){const dt=h('dt');k.split(' / ').forEach((alt,i)=>{if(i)dt.append(' / ');alt.split(' ').forEach((x,j)=>{if(j)dt.append(' ');dt.append(h('kbd',{text:x}))})});dl.append(dt,h('dd',{text:d}))}
+  for(const [k,d] of keys){if(FZ&&/^([ctb]|Esc .*|Ctrl.*)$/.test(k))continue;const dt=h('dt');k.split(' / ').forEach((alt,i)=>{if(i)dt.append(' / ');alt.split(' ').forEach((x,j)=>{if(j)dt.append(' ');dt.append(h('kbd',{text:x}))})});dl.append(dt,h('dd',{text:d}))}
   const f=document.createDocumentFragment();
   f.append(h('canvas',{id:'snow','aria-hidden':'true'}),
     h('header',{id:'top'},
@@ -85,6 +88,7 @@ function skeleton(){
           brand?h('img',{id:'brand',src:brand,alt:''}):null,
           btn({id:'stats','aria-haspopup':'dialog',title:'Where the context goes (t)'}),
           btn({id:'browse',title:'Memory, skills, cron, and writes waiting on you (b)','aria-label':'What '+AG+' keeps','aria-haspopup':'dialog'},ic(null,'M2.5 3.5h4l1.5 1.5h5.5v7.5h-11ZM2.5 7h11')),
+          CFG.share&&SINGLE&&!EMBED?btn({id:'share',title:'Share a read-only copy of this session','aria-label':'Share','aria-haspopup':'dialog'},ic(null,'M8 10V2M5 4.8 8 1.9l3 2.9M4.5 7.5h-1.5v6.5h10v-6.5h-1.5')):null,
           btn({id:'find',title:'Search this session (/)','aria-label':'Search'},ic(null,['circle',{cx:7,cy:7,r:4.6}],'M10.4 10.4 14 14')),
           btn({id:'theme','data-next':'frost',title:'Theme: default. Switch to frost (f)','aria-label':'Theme: default'},
             ic('i-frost','M8 1.5v13M2.4 4.75l11.2 6.5M2.4 11.25l11.2-6.5M6.3 2.6 8 4.2l1.7-1.6M6.3 13.4 8 11.8l1.7 1.6'),
@@ -106,7 +110,7 @@ function skeleton(){
     h('form',{id:'compose',hidden:true},
       h('div',{id:'slash',role:'listbox',hidden:true}),h('div',{id:'thumbs',hidden:true}),
       h('div',{id:'queue',hidden:true,'aria-live':'polite','aria-label':'Queued messages'}),
-      CFG.approve_bar!==false&&h('div',{id:'appr',class:'qi',hidden:true,role:'group','aria-label':'Answer an approval prompt'},h('span',{class:'qk dim',text:'Waiting on a command approval?'}),
+      CFG.approve_bar===false?null:h('div',{id:'appr',class:'qi',hidden:true,role:'group','aria-label':'Answer an approval prompt'},h('span',{class:'qk dim',text:'Waiting on a command approval?'}),
         btn({class:'qb','data-cmd':'approve',text:'Approve'}),btn({class:'qb','data-cmd':'approve session',text:'For session'}),btn({class:'qb','data-cmd':'deny',text:'Deny'})),
       h('div',{class:'box'},
         btn({id:'attach',title:'Attach images (or paste / drop them)','aria-label':'Attach images'},ic(null,'M10.5 4.5 5.4 9.6a1.4 1.4 0 0 0 2 2l5.3-5.3a2.8 2.8 0 0 0-4-4L3.4 7.6a4.2 4.2 0 0 0 6 6l4.1-4.1')),
@@ -119,6 +123,7 @@ function skeleton(){
       h('div',{id:'cnotes','aria-live':'polite'})),
     h('div',{id:'keys',hidden:true},h('div',{class:'card'},h('h2',{text:'Keyboard'}),dl)),
     h('div',{id:'ctxp',hidden:true,role:'dialog','aria-modal':'true','aria-label':'Context and usage'},h('div',{class:'card'})),
+    h('div',{id:'shr',hidden:true,role:'dialog','aria-modal':'true','aria-label':'Share this session'},h('div',{class:'card'})),
     h('div',{id:'brw',hidden:true,role:'dialog','aria-label':'What '+AG+' keeps'},h('div',{class:'card'})));
   return f;
 }
@@ -371,10 +376,10 @@ function editWell(w,c,p){
 // Images in the transcript (a row's `images`, a call's `images`): our own /img?... or an http(s) URL, nothing else.
 // Each opens full size in a new tab; one that won't load (a cache file since cleaned up) just goes away.
 function imgs(list){
-  const srcs=(list||[]).filter(u=>typeof u==='string'&&(/^img\?id=\d+&n=\d+$/.test(u)||safeUrl(u)));
+  const srcs=(list||[]).filter(u=>typeof u==='string'&&(FZ?u.startsWith('data:image/'):/^img\?id=\d+&n=\d+$/.test(u)||safeUrl(u)));
   if(!srcs.length)return null;
   const w=el('div','imgs');
-  for(const u of srcs){const a=el('a'), i=el('img');a.href=i.src=safeUrl(u)?u:BASE+u;a.target='_blank';a.rel='noopener noreferrer';
+  for(const u of srcs){const a=el('a'), i=el('img');a.href=i.src=FZ||safeUrl(u)?u:BASE+u;a.target='_blank';a.rel='noopener noreferrer';
     i.alt='image';i.loading='lazy';i.onerror=()=>{a.remove();if(!w.childElementCount)w.remove()};a.append(i);w.append(a)}
   return w;
 }
@@ -448,6 +453,7 @@ function pageList(r){ // [{url,title,content}] (or one such object) -> title + U
   }
   return {node:box,plain:plain.join('\n\n'),used:h.used};
 }
+// A shared copy drops what these don't draw: change share_drawn() in oko-tail.py with them.
 const RESULTS={web_search:searchList,search:searchList,web_extract:pageList,web_fetch:pageList,fetch:pageList,web_crawl:pageList};
 const PRIMARY=['output','content','diff','stdout','text','result','message'];
 // -> [node, failed, plain text for copy/search]
@@ -493,7 +499,7 @@ function result(m,callTs,edit,name){ // edit: the call already shows the change,
 // Folding a turn hides its step rows (tool calls, thinking) and keeps the replies, so a folded log reads as
 // the conversation and the tally under each message says how much work sat behind the answer.
 const turns=[], curTurn=new Map();
-let hideSteps=store.get('steps','show')==='hide', booting=true;
+let hideSteps=!FZ&&store.get('steps','show')==='hide', booting=true;
 function newTurn(m,frag,orphan){
   const r=el('div','row tally'+(orphan?' orphan':'')), g=el('div','gut'), bd=el('div','bd');
   if(!orphan)r.style.setProperty('--rail','var(--you)');
@@ -501,7 +507,7 @@ function newTurn(m,frag,orphan){
   t.tape=el('div','tape');t.sum=el('span','sum');t.btn=el('button','tgl');t.btn.type='button';
   t.btn.onclick=()=>keepView(()=>setFold(t,!t.folded,true));
   const acts=el('span','tacts');
-  if(!orphan)acts.append(tBtn('link','Copy a link straight to this turn',async()=>{await clip(permalink(t.session,m.id));return 'link copied'}));
+  if(!orphan&&!FZ)acts.append(tBtn('link','Copy a link straight to this turn',async()=>{await clip(permalink(t.session,m.id));return 'link copied'}));
   acts.append(tBtn('copy md','Copy this turn as markdown',async()=>{await clip(turnMd(t));return 'copied'}),
               tBtn('save .md','Download this turn as a markdown file',()=>{saveMd(t);return 'saved'}));
   bd.append(t.tape,t.sum,t.btn,acts);r.append(g,bd);r._turn=t;frag.append(r);
@@ -647,7 +653,7 @@ function build(m,frag){
     else bd.append(el('div','kd',m.kind==='hidden'?'No text recorded. The reply never finished.':'(no text)'));
     r._q=(label+' '+(m.content||'')).toLowerCase();
     place(frag,r,m,false);
-    if(SINGLE&&(m.kind==='failed_turn'||m.kind==='hidden')){const t=r._turn, b=el('button','tgl retry','retry');b.type='button';
+    if(SINGLE&&!FZ&&(m.kind==='failed_turn'||m.kind==='hidden')){const t=r._turn, b=el('button','tgl retry','retry');b.type='button';
       b.title='The newest turn: run it again (/retry). An older one: put its message back in the box';
       b.onclick=()=>{if(t===turns[turns.length-1]){msgBox.value='/retry';compose.requestSubmit()}else if(t.head)editInto(t.head._text)};
       bd.append(b)}
@@ -670,7 +676,7 @@ function build(m,frag){
     const msg=fold(md(body),body,12), xw=full?expand(msg,full,f=>cpPres(md(f))):msg;
     bd.append(cpPres(xw),cpBtn(()=>px?(m.content_full||m.content):(full||body),'Copy message'));
     const iw=imgs(m.images);if(iw)bd.append(iw);            // images sent in (the page, Zulip, any platform)
-    if(cls==='in'&&SINGLE){const e=el('button','tgl edit','edit');e.type='button';e.title='Put this message back in the box to change and send again';
+    if(cls==='in'&&SINGLE&&!FZ){const e=el('button','tgl edit','edit');e.type='button';e.title='Put this message back in the box to change and send again';
       e.onclick=()=>editInto(body);bd.append(e)}
     r._q=body.toLowerCase();r._who=who;r._text=body;frag.append(r);
     r._turn=newTurn(m,frag,false);r._turn.head=r;
@@ -782,7 +788,7 @@ function showJump(){
   if(atBottom())unseen=0;
   jump.classList.toggle('on',!atBottom());
   jump.classList.toggle('unseen',unseen>0);
-  jump.textContent=unseen?unseen+(unseen>1?' new steps':' new step')+' below':'Jump to latest';
+  jump.textContent=unseen?unseen+(unseen>1?' new steps':' new step')+' below':FZ?'Jump to the end':'Jump to latest';
 }
 jump.onclick=()=>{scrollToY(SC.scrollHeight,smooth);unseen=0;showJump()};
 SCE.addEventListener('scroll',showJump,{passive:true,...SIG});
@@ -1038,13 +1044,14 @@ function loadModels(mod){
 }
 $('stats').onclick=()=>openCtx();
 ctxp.onclick=e=>{if(e.target===ctxp)closeCtx()};
-ctxp.onkeydown=e=>{
-  if(e.key==='Escape'){e.preventDefault();e.stopPropagation();closeCtx();return}
+const trap=(box,close)=>box.onkeydown=e=>{ // a modal keeps focus; Escape closes it
+  if(e.key==='Escape'){e.preventDefault();e.stopPropagation();close();return}
   if(e.key!=='Tab')return;
-  const items=[...ctxp.querySelectorAll('button:not(:disabled),summary,[tabindex="0"]')].filter(n=>n.tabIndex!==-1&&n.offsetParent), first=items[0], last=items[items.length-1];
+  const items=[...box.querySelectorAll('button:not(:disabled),a[href],input,summary,[tabindex="0"]')].filter(n=>n.tabIndex!==-1&&n.offsetParent), first=items[0], last=items[items.length-1];
   if(e.shiftKey&&R.activeElement===first){e.preventDefault();last.focus()}
   else if(!e.shiftKey&&R.activeElement===last){e.preventDefault();first.focus()}
 };
+trap(ctxp,closeCtx);
 // What the agent keeps between turns (its own files, read-only) + the writes it staged for your approval
 const brw=$('brw');
 let brwTab=store.get('brw','memory');
@@ -1091,6 +1098,79 @@ async function openBrowse(){
     const b=el('button','chip'+(k==='pending'&&j.pending.length?' hot':''),l+' '+j[k].length);b.type='button';b.dataset.k=k;b.onclick=()=>show(k);tabs.append(b)}
   show(SECT[brwTab]?brwTab:'memory');
 }
+// Share: a frozen, read-only copy at its own link. The server builds every preview, and publishes only what matches
+// the preview you saw (its `rev`); the page picks what to leave out, by message id.
+const shr=$('shr');
+let shrView=null, shrReturn=null;
+function closeShare(){if(shr.hidden)return;shr.hidden=true;shrView?.destroy();shrView=null;if(shrReturn?.isConnected)shrReturn.focus()}
+function setupIds(){ // what came before your first own message, plus notes from jobs, gates and other agents
+  const ids=[];let begun=false;
+  for(const r of log.querySelectorAll('.row[data-mid]')){
+    if(r.matches('.in:not(.peer):not(.sys)'))begun=true;
+    if(!begun||r.matches('.peer,.sys,.notice'))ids.push(+r.dataset.mid);
+  }
+  return ids;
+}
+const shareUrl=id=>new URL('s/'+id,location.origin+location.pathname).href;
+function openShare(){
+  if(shr.hidden)shrReturn=R.activeElement;
+  const card=shr.querySelector('.card'), btn=(cls,t,fn)=>{const b=el('button',cls,t);b.type='button';b.onclick=fn;return b};
+  const head=el('div','ctx-head'), tabs=el('div','ctx-tabs'), fresh=el('div','shr-new'), list=el('div','shr-list');
+  const x=btn('ctx-action','×',closeShare);x.setAttribute('aria-label','Close');
+  head.append(el('h2',null,'Share this session'),x);
+  const show=v=>{fresh.hidden=v!==0;list.hidden=v!==1;[...tabs.children].forEach((b,i)=>b.setAttribute('aria-pressed',String(i===v)));if(v)links()};
+  tabs.append(btn('ctx-tab','New link',()=>show(0)),btn('ctx-tab','Shared links',()=>show(1)));
+  card.replaceChildren(head,tabs,fresh,list);shr.hidden=false;x.focus();
+
+  const left=new Set(), setup=setupIds(), upto=after; // one snapshot: what arrives while the dialog is open stays out
+  let steps=true, withSetup=false, snap=null, seq=0;
+  const name=el('input'), opts=el('div','btabs'), note=el('span','dim'), pane=el('div','shr-pane'), foot=el('div','shr-foot');
+  const sw=(label,get,set)=>{const b=btn('chip','',()=>{set(!get());b.setAttribute('aria-pressed',String(get()));draw()});b.textContent=label;b.setAttribute('aria-pressed',String(get()));return b};
+  const back=btn('tgl','put back',()=>{left.clear();draw()});
+  const make=btn('shr-go','Create link',publish), err=el('span','dim','This is a snapshot: new messages won\'t show up in it. Anyone with the link can read it.');
+  name.placeholder='Title';name.maxLength=200;name.setAttribute('aria-label','Title');name.onchange=draw;
+  opts.append(name,el('span','dim','Include'),sw('Tool steps',()=>steps,v=>steps=v),sw('Setup messages',()=>withSetup,v=>withSetup=v),note,back);
+  foot.append(err,make);fresh.append(opts,pane,foot);
+  const body=()=>({session:cur,title:name.value,steps,omit:[...left,...(withSetup?[]:setup)],upto});
+  async function draw(){
+    const n=++seq, y=pane.shadowRoot?.querySelector('.ob')?.scrollTop||0;
+    note.textContent=left.size?left.size+(left.size>1?' messages':' message')+' left out':'';back.hidden=!left.size;make.disabled=true;
+    let j;try{j=await post('share',body())}catch(e){if(n===seq){err.textContent=e.message;err.className='bad'}return}
+    if(n!==seq||shr.hidden)return;
+    snap=j;shrView?.destroy();name.value=j.copy.title;
+    shrView=mount(pane,{base:BASE,frozen:j.copy});
+    for(const r of pane.shadowRoot.querySelectorAll('.row[data-mid]')){
+      const b=btn('tgl edit cut','leave out',()=>{left.add(+r.dataset.mid);draw()});b.title='Leave this out of the copy';r.querySelector('.gut').append(b)}
+    pane.shadowRoot.querySelector('.ob').scrollTop=y;
+    make.disabled=!j.copy.rows.length;
+  }
+  async function publish(){
+    make.disabled=true;
+    try{const j=await post('share',{...body(),rev:snap.rev});fresh.replaceChildren(done(j.id))}
+    catch(e){err.textContent=e.message;err.className='bad';make.disabled=false}
+  }
+  const copyBtn=(id,cls)=>{const b=btn(cls,'Copy link',async()=>{try{await clip(shareUrl(id));b.textContent='Copied'}catch(_){b.textContent='can\'t copy here'}setTimeout(()=>{b.textContent='Copy link'},1600)});return b};
+  function done(id){
+    const d=el('div','shr-done'), a=el('a',null,shareUrl(id)), row=el('div','shr-row');
+    a.href=shareUrl(id);a.target='_blank';a.rel='noopener noreferrer';row.append(a,copyBtn(id,'shr-go'));
+    d.append(el('p',null,'The link is ready.'),row,el('p','dim','It shows the session as it is now and won\'t update. Anyone with it can read it without logging in. Turn it off any time under Shared links.'));return d;
+  }
+  async function links(){
+    list.replaceChildren(el('p','dim','Loading…'));
+    let j;try{j=await (await F('shares')).json()}catch(e){list.replaceChildren(el('p','bad','Could not read the list: '+e.message));return}
+    list.replaceChildren(...(j.shares.length?j.shares.map(s=>{
+      const d=el('div','bent shr-row'), t=el('div'), a=el('a',null,s.title||AG), off=btn('ctx-action','Turn off',async()=>{
+        if(!off._sure){off._sure=1;off.textContent='Turn off for good?';return}
+        try{await post('unshare',{session:cur,id:s.id});links()}catch(e){off.textContent=e.message}});
+      a.href=shareUrl(s.id);a.target='_blank';a.rel='noopener noreferrer';
+      t.append(a,el('p','dim',dayLabel(s.saved)+', '+hhmm(s.saved)));d.append(t,copyBtn(s.id,'ctx-action'),off);return d})
+      :[el('p','dim','No shared links yet.')]));
+  }
+  show(0);draw();
+}
+shr.onclick=e=>{if(e.target===shr)closeShare()};
+trap(shr,closeShare);shr.addEventListener('keydown',e=>e.stopPropagation()); // the preview's shortcuts stay in the preview
+if($('share'))$('share').onclick=openShare;
 $('browse').onclick=openBrowse;
 brw.onclick=e=>{if(e.target===brw)brw.hidden=true};
 // A blocked shell command waits for /approve in hermes' memory, which nothing here can see: offer the answers
@@ -1117,7 +1197,7 @@ let baseTitle=EMBED?AG:document.title, unread=0, wasBusy=false, conn=true;
 // (amber busy, blue compacting, green unread reply, gray offline). Built from favicon.svg, no HTML parsing.
 const favLink=EMBED?null:document.querySelector('link[rel=icon]'), DOT={busy:'#f2b33d',compact:'#6aa7ff',unread:'#4cc38a',off:'#8a8790'};
 let favSvg=null, favKey='';
-if(!EMBED)fetch('favicon.svg').then(r=>r.ok?r.text():null).then(t=>{favSvg=t;tab()}).catch(()=>{});
+if(!EMBED&&!FZ)fetch('favicon.svg').then(r=>r.ok?r.text():null).then(t=>{favSvg=t;tab()}).catch(()=>{});
 function tab(){
   const busy=conn&&!!B.dataset.phase, k=!conn||gatewayUp===false?'off':compacting?'compact':busy?'busy':unread?'unread':'';
   const t=(unread?'● ':'')+(busy?state.textContent+' · ':'')+baseTitle;
@@ -1198,7 +1278,7 @@ function stream(){
 const compose=$('compose'), msgBox=$('msg'), sendBtn=$('send'), cnotes=$('cnotes'), slash=$('slash');
 function cnote(t,err){cnotes.textContent=t;cnotes.className=err?'err':''}
 function syncSend(){qLabel()} // the box never locks: what can't go now waits in the queue (offline dims Send via CSS)
-if(SINGLE){compose.hidden=false;B.classList.add('composing')} // a turn needs a concrete session, not '*'
+if(SINGLE&&!FZ){compose.hidden=false;B.classList.add('composing')} // a turn needs a concrete session, not '*'
 const RO=OPT.readOnly||'';
 if(RO){B.classList.add('readonly');msgBox.disabled=sendBtn.disabled=true;msgBox.placeholder=RO}
 // Reserve exactly the fixed composer's height, including queues, approvals, notes and safe area.
@@ -1577,7 +1657,7 @@ function editInto(t){ // edit & resend: an earlier message back in the box (what
   cnote('Edit it and send. It goes as a new message.');
 }
 // Discover the socket on load: Stop / Esc Esc must work before the composer is first focused.
-loadCmds().then(syncStop);
+if(!FZ)loadCmds().then(syncStop);
 // a command's answer is shown here only, as a card in the log (not part of the agent's transcript)
 function card(name,fill){
   const r=el('div','row local'), g=el('div','gut'), bd=el('div','bd'), c=el('div','card');
@@ -1643,6 +1723,7 @@ function closeSearch(){search.hidden=true;q.value='';runSearch();hitsEl.hidden=t
 // every session, from the server (newest 50); a hit opens its session at that message (#m<id>)
 const hitsEl=$('hits');
 async function searchAll(){
+  if(FZ)return;
   const s=q.value.trim();if(s.length<2){qn.textContent='type 2 or more letters';return}
   hitsEl.hidden=false;if(!hitsEl.childElementCount)hitsEl.append(el('div','hd','Searching every session…'));
   let j;try{j=await (await F('search?q='+encodeURIComponent(s))).json()}
@@ -1670,7 +1751,7 @@ function runSearch(keep){
   if(s.length<2){qn.textContent='';return}
   hits=[...log.querySelectorAll('.row')].filter(r=>r._q&&r._q.includes(s));
   hits.forEach(r=>r.classList.add('hit'));
-  if(!hits.length){qn.textContent='none here, Enter looks everywhere';return}
+  if(!hits.length){qn.textContent=FZ?'no matches':'none here, Enter looks everywhere';return}
   const i=keep&&was?hits.indexOf(was):-1;
   if(i>=0){hi=i;was.classList.add('now');qn.textContent=(hi+1)+' of '+hits.length}else goHit(hits.length-1);
 }
@@ -1710,9 +1791,9 @@ KT.addEventListener('keydown',e=>{
     case 'g':scrollToY(0,smooth);break;
     case 'G':jump.onclick();break;
     case '?':keys.hidden=!keys.hidden;break;
-    case 't':if(ctxp.hidden)openCtx();else closeCtx();break;
-    case 'b':if(brw.hidden)openBrowse();else brw.hidden=true;break;
-    case 'Escape':keys.hidden=true;if(!ctxp.hidden)closeCtx();brw.hidden=true;if(!search.hidden)closeSearch();break;
+    case 't':if(FZ)return;if(ctxp.hidden)openCtx();else closeCtx();break;
+    case 'b':if(FZ)return;if(brw.hidden)openBrowse();else brw.hidden=true;break;
+    case 'Escape':keys.hidden=true;if(!ctxp.hidden)closeCtx();brw.hidden=true;closeShare();if(!search.hidden)closeSearch();break;
     default:return;
   }
   e.preventDefault();
@@ -1776,7 +1857,13 @@ syncTheme();snow.sync();
 
 if(SINGLE)renderQ();
 after=SINGLE?0:-1;   // a single session is small enough to load whole; '*' starts at the last user turn
-window.EventSource?stream():poll();
+if(FZ){ // a shared copy: draw it once, from the top, with every step open; take the live page's furniture away
+  append(FZ.rows);turns.forEach(t=>setFold(t,false,false));booting=false;pinned=false;scrollToY(0);showJump();
+  B.classList.add('ready','live','frozen');$('sess').replaceWith(el('span','ftitle',FZ.title||AG));
+  state.textContent='Snapshot from '+new Date(FZ.saved*1000).toLocaleDateString([],{year:'numeric',month:'short',day:'numeric'});
+  for(const id of ['compose','stats','browse','brw','ctxp','shr','qall','tail','earlier','sesslist'])$(id)?.remove();
+  $('mark').removeAttribute('href');$('mark').title='oko\'s tail';
+}else window.EventSource?stream():poll();
 // embedded, a click anywhere in the view gives it focus, so its keyboard shortcuts follow the pointer
 if(EMBED)B.addEventListener('click',()=>{if(!R.activeElement)B.focus({preventScroll:true})},SIG);
 return {seek,

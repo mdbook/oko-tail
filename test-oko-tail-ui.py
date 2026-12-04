@@ -47,7 +47,7 @@ with open(os.path.join(d, "shot.png"), "wb") as f: f.write(__import__("base64").
 # OKO_TAIL_HOST_HOME; the file only exists at the same relative place under HERMES_HOME (what a container mount is).
 HOST_HOME = "/host/hermes"
 AGENT = "example-desktop-agent-with-a-long-name"
-os.makedirs(os.path.join(d, "cache", "scratch"))
+os.makedirs(os.path.join(d, "cache", "scratch")); os.mkdir(os.path.join(d, "shares"))
 with open(os.path.join(d, "cache", "scratch", "river.png"), "wb") as f: f.write(__import__("base64").b64decode(PNG))
 con.execute("insert into sessions values ('img','zulip','Pictures',0,1)")
 con.executemany("insert into messages (session_id, role, timestamp, content, tool_calls, tool_name) values ('img',?,?,?,?,?)", [
@@ -64,7 +64,7 @@ s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.clos
 here = os.path.dirname(os.path.abspath(__file__))
 srv = subprocess.Popen([sys.executable, os.path.join(here, "oko-tail.py"), "--serve", str(port), "--db", db, "--session", "s",
                         "--gateway", "http://127.0.0.1:9", "--env", os.devnull], stderr=subprocess.DEVNULL,
-                       env={**os.environ, "HERMES_HOME": d, "OKO_TAIL_HOST_HOME": HOST_HOME,
+                       env={**os.environ, "HERMES_HOME": d, "OKO_TAIL_HOST_HOME": HOST_HOME, "OKO_TAIL_SHARES": os.path.join(d, "shares"),
                             "OKO_TAIL_OWNER": "me@chat.example=Mik", "OKO_TAIL_AGENT": AGENT})  # d has no oko-tail.sock
 srv2 = None
 
@@ -926,6 +926,42 @@ try:
         assert pg3.evaluate(f"{sr}.getElementById('msg').placeholder") == "watch only here"
         assert pg3.evaluate(f"{sr}.querySelector('.ob').classList.contains('readonly')")
         pg3.evaluate("v.destroy()")
+        # share: the preview is the copy; a left-out message is gone from both, and the link opens with no login state,
+        # no composer and no request but the page itself
+        pv = "document.querySelector('.shr-pane').shadowRoot"
+        pg.goto(f"http://127.0.0.1:{port}/?session=s"); pg.wait_for_function("document.querySelectorAll('.row.in').length>4")
+        pg.click("#share"); pg.wait_for_function(pv + "?.querySelectorAll('.row.in').length>0")
+        assert "nas1" not in ev(pv + ".textContent") and "zebras" in ev(pv + ".textContent"), "other agents' DMs start left out"
+        pg.click("#shr .chip:has-text('Setup messages')"); pg.wait_for_function(pv + ".textContent.includes('nas1')")
+        pg.click("#shr .chip:has-text('Setup messages')"); pg.wait_for_function("!" + pv + ".textContent.includes('nas1')")
+        ev("[..." + pv + ".querySelectorAll('.row.in')].find(r=>r._text.includes('zebras')).querySelector('.cut').click()")
+        pg.wait_for_function("!" + pv + ".textContent.includes('about zebras')")
+        pg.fill("#shr input", "My copy"); pg.keyboard.press("Tab"); pg.wait_for_function(pv + ".querySelector('.ftitle').textContent==='My copy'")
+        if os.environ.get("UI_SHOT"): pg.screenshot(path=os.environ["UI_SHOT"].replace(".png", "-share.png"), animations="disabled")
+        pg.wait_for_function("!document.querySelector('.shr-foot .shr-go').disabled")
+        # a message that arrives while the dialog is open stays out, and doesn't block the link
+        con.execute("insert into messages (session_id,role,timestamp,content) values ('s','user',?,'arrived late')", (time.time(),)); con.commit()
+        pg.wait_for_function("document.querySelector('#log').textContent.includes('arrived late')")
+        pg.click("#shr .chip:has-text('Tool steps')"); pg.wait_for_function("!" + pv + ".textContent.includes('uptime')")
+        pg.click("#shr .chip:has-text('Tool steps')"); pg.wait_for_function(pv + ".textContent.includes('uptime')")
+        assert "arrived late" not in ev(pv + ".textContent")
+        pg.wait_for_function("!document.querySelector('.shr-foot .shr-go').disabled")
+        pg.click(".shr-foot .shr-go"); pg.wait_for_selector(".shr-done a"); url = ev("document.querySelector('.shr-done a').href")
+        pg4 = b.new_context(viewport={"width": 390, "height": 844}).new_page(); reqs = []
+        pg4.on("pageerror", lambda e: errs.append(str(e))); pg4.on("request", lambda q: q.url.startswith("http") and reqs.append(q.url))
+        pg4.goto(url); pg4.wait_for_function("document.querySelectorAll('.row').length>3"); pg4.wait_for_timeout(3500)   # past the pollers' first beats
+        assert pg4.title() == "My copy" and reqs == [url], reqs
+        assert "about zebras" not in pg4.content() and "nas1" not in pg4.content() and "up 3 days" in pg4.content()
+        assert pg4.evaluate("[document.querySelectorAll('textarea,#compose,#sess,#browse,#share,.retry,.edit').length,document.documentElement.scrollWidth,self.origin]") == [0, 390, "null"]
+        for k in "ctbsf?/": pg4.keyboard.press(k)
+        if os.environ.get("UI_SHOT"): pg4.screenshot(path=os.environ["UI_SHOT"].replace(".png", "-shared.png"), animations="disabled")
+        pg.click("#shr .ctx-tab:nth-child(2)"); pg.click(".shr-list button:has-text('Turn off')"); pg.click(".shr-list button:has-text('for good')")
+        pg.wait_for_function("document.querySelector('.shr-list').textContent.includes('No shared links')")
+        assert pg4.goto(url).status == 404
+        # images ride along inside the copy
+        pg.goto(f"http://127.0.0.1:{port}/?session=img"); pg.wait_for_function("document.querySelectorAll('.row.in').length>0")
+        pg.click("#share"); pg.wait_for_function(pv + "?.querySelectorAll('.imgs img').length===2 && [..." + pv + ".querySelectorAll('.imgs img')].every(i=>i.naturalWidth===1&&i.src.startsWith('data:'))")
+        pg.keyboard.press("Escape"); assert ev("document.getElementById('shr').hidden")
         assert not errs, errs
         b.close()
 finally:

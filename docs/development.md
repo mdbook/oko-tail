@@ -44,7 +44,12 @@ python3 docs/shots.py --gif        # re-records docs/demo.gif (also needs ffmpeg
 | POST | `/say` `{session,message,images?}` | returns 202; the turn streams from the gateway's `/chat/stream` on a server thread, so reloading the page never interrupts it |
 | POST | `/stop` `{session}`, `/steer` `{session,message}` | stop or steer a turn this page started, by its run ID |
 | POST | `/cmd` `{session,name,args}` | any slash command through the socket (main session only), including `/stop` and `/steer` for turns started anywhere; otherwise the few the REST API supports |
+| POST | `/share` `{session,title,steps,omit,upto,rev?}` | a [shared copy](sharing.md) of the session up to row `upto`, without the rows in `omit` and, unless `steps`, without tool steps. Returns `{rev,copy}` as a preview; sent again with that `rev` it saves the copy and returns its `id` (409 if it no longer matches the preview) |
+| POST | `/unshare` `{session,id}` | delete a shared copy |
+| GET | `/shares` | every shared copy: `id`, `title`, `saved` |
+| GET | `/s/ID` | one shared copy as a self-contained page, no login |
 
-When a login is configured, every request passes it first, including static files and `/events`.
+When a login is configured, every request passes it first, including static files and `/events`. The
+only exception is `/s/ID`, and only with `OKO_TAIL_SHARES` set.
 Every POST also passes the same-origin check, must name an existing session, and reads the API key
 in-process.

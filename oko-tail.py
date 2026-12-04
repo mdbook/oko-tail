@@ -28,16 +28,20 @@ Endpoints: / (page), /app.css, /app.js, /view.js, /cfg?session=ID, /rows?after=N
            /browse (memory, profile, staged writes, skills, cron: read off $HERMES_HOME), /skill?name=X (one SKILL.md),
            POST /say {session,message} -> 202, turn streams in the background (payload.live),
            POST /stop {session}, POST /steer {session,message} (only turns sent from this page: we hold their run_id),
+           /shares, POST /share, POST /unshare (shared copies, off without OKO_TAIL_SHARES), /s/ID (one copy, no login),
            POST /cmd {session,name,args} (any command via the socket; REST fallback: title|status|model|fork|retry|stop|steer|skill).
 """
 import argparse
 import base64
+import hashlib
 import hmac
 import html
+import http.client
 import ipaddress
 import json
 import re
 import os
+import secrets
 import socket
 import sqlite3
 import struct
@@ -47,7 +51,7 @@ import time
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, quote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 # Config is env-only (a systemd drop-in or your shell); every default is a stock single-profile hermes.
 HOME = os.path.expanduser(os.environ.get("HERMES_HOME") or "~/.hermes")
@@ -64,6 +68,7 @@ PROGRESS_NAME = "oko-tail-progress.sock"
 GATEWAY = os.environ.get("HERMES_GATEWAY") or "http://127.0.0.1:8642"  # hermes gateway session API (loopback)
 # OKO_TAIL_APPROVE_BAR: on by default; 0/off/false/no never builds the approve/deny bar above the message box.
 APPROVE_BAR = os.environ.get("OKO_TAIL_APPROVE_BAR", "on").strip().lower() not in ("0", "off", "false", "no")
+SHARES = os.path.expanduser(os.environ.get("OKO_TAIL_SHARES", ""))  # writable folder for shared copies; unset = no sharing
 AGENT = os.environ.get("OKO_TAIL_AGENT") or "hermes"  # what the page calls the agent
 # OKO_TAIL_BRAND: an image file (svg/png/jpeg/webp/gif) shown in the header as your agent's brand mark. Unset: none.
 BRAND = os.path.expanduser(os.environ.get("OKO_TAIL_BRAND", ""))
@@ -743,6 +748,9 @@ def check(args):
          "" if prog else "absent: a turn started elsewhere shows the database's phase, not live thinking/writing"),
         ("ok", "agent", AGENT, env("OKO_TAIL_AGENT"), ""),
         ("ok", "approve", "on" if APPROVE_BAR else "off", env("OKO_TAIL_APPROVE_BAR"), ""),
+        ("ok" if not SHARES or os.access(SHARES, os.W_OK | os.X_OK) else "FAIL", "share", SHARES or "off", env("OKO_TAIL_SHARES"),
+         "" if not SHARES else "anyone with a link can read that copy" if os.access(SHARES, os.W_OK | os.X_OK)
+         else "not a writable folder: links can't be saved"),
         ("ok" if not HOST_HOME or os.path.isdir(HOST_HOME) else "warn", "host home", HOST_HOME or "-",
          env("OKO_TAIL_HOST_HOME"),
          "" if not HOST_HOME else
@@ -825,7 +833,7 @@ def boot_cfg(args, sess):
     """The page's boot config, also served as GET /cfg for clients that render their own UI."""
     return {"session": sess, "main": main_session(args.db), "agent": AGENT, "ms": int(args.interval * 1000),
             "sessions": sessions_list(args.db), "peers": PEERS, "owner": OWNER[1], "brand": bool(brand_type()),
-            "approve_bar": APPROVE_BAR}
+            "approve_bar": APPROVE_BAR, "share": bool(getattr(args, "shares", SHARES))}
 
 
 def page(args, sess):
@@ -1593,7 +1601,151 @@ def socket_cmd(text, home=HOME):
     return (502, {**out, "error": err}) if err else (200, out)
 
 
-POSTS = ("/say", "/stop", "/steer", "/cmd")
+# Shared copies (docs/sharing.md): one JSON file per link in OKO_TAIL_SHARES, written once and served at /s/<id> without
+# a login. The page is self-contained and its CSP forbids every request, so it can't reach the live session.
+SHARE_ID = re.compile(r"[A-Za-z0-9_-]{32}")
+
+
+def share_images(args, mid, srcs):
+    """A message's own images as data URLs, so the copy needs no /img. Remote ones are dropped: they can change."""
+    out = []
+    for src in srcs:
+        im = src.startswith("img?") and image_of(args.db, mid, int(src.rpartition("=")[2]), getattr(args, "home", HOME))
+        if im:
+            out.append(f"data:{im[1]};base64,{base64.b64encode(im[0]).decode()}")
+    return out
+
+
+SHARE_TEXT = ("content", "text", "markdown", "raw_content")
+SHARE_LISTS = {**dict.fromkeys(("web_search", "search"), ("web", "results", "data", "items", "organic", "news")),
+               **dict.fromkeys(("web_extract", "web_fetch", "fetch", "web_crawl"), ("results", "data", "pages", "documents"))}
+
+
+def share_drawn(name, r):
+    """A tool result without the keys view.js never draws (its RESULTS renderers and the `matches` list)."""
+    def first(x, *keys):
+        return next((x[k] for k in keys if isinstance(x.get(k), str) and x[k]), "")
+
+    def url(x):
+        return first(x, "url", "link", "href")
+
+    def item(x):
+        if search:
+            return {"title": first(x, "title"), "url": url(x), "description": first(x, "description", "snippet")}
+        return {"title": first(x, "title"), "url": url(x), "content": first(x, *SHARE_TEXT), "error": x.get("error")}
+    keys, search = SHARE_LISTS.get(name, ()), name in ("web_search", "search")
+    if isinstance(r, dict) and keys and not search and url(r):                 # one page, not a list of them
+        return {**{k: v for k, v in r.items() if k not in ("link", "href", *SHARE_TEXT)}, **item(r)}
+    at, found = None, r if keys and isinstance(r, list) else None
+    for k in keys if isinstance(r, dict) else ():
+        v = r.get(k)
+        found = v if isinstance(v, list) else next((v[j] for j in keys if isinstance(v.get(j), list)), None) if isinstance(v, dict) else None
+        if found is not None:
+            at = k
+            break
+    if found is not None and (found or search) and all(isinstance(x, dict) and (
+            url(x) or not search and any(isinstance(x.get(k), str) for k in SHARE_TEXT)) for x in found):
+        found = [item(x) for x in found]
+        return found if at is None else {**r, at: found}
+    m = r.get("matches") if isinstance(r, dict) else None
+    if isinstance(m, list) and all(isinstance(x, dict) and x.get("path") for x in m) and not any(
+            isinstance(r.get(k), str) for k in ("output", "content", "diff", "stdout", "text", "result", "message")):
+        return {**r, "matches": [{k: x[k] for k in ("path", "line", "content") if k in x} for x in m]}
+    return r
+
+
+def share_copy(args, session, body):
+    """The copy `body` asks for -> {title, agent, rows}. Only what the page shows of user, assistant and tool rows."""
+    steps, omit, upto = bool(body.get("steps")), set(body["omit"]), body["upto"]
+    rows, cut = [], False          # cut: the last assistant row was left out, so its tool results go too
+    waiting = []                   # names of the calls still without a result, matched up the way the page does it
+    for row in rows_after(args.db, session, 0, -1):
+        mid, role = row[0], row[1]
+        if mid > upto or role not in ("user", "assistant", "tool"):      # never a system prompt
+            continue
+        if role == "assistant":
+            cut = mid in omit or (not steps and bool(calls_of(row[4])))
+        if mid in omit or (role != "user" and cut) or (role == "tool" and not steps):
+            continue
+        j = row_json(row, args.width)
+        j.update(session="copy", images=share_images(args, mid, j["images"]) if role != "tool" else [])
+        for c in j["tool_calls"]:
+            c["images"] = []
+            if c["params"] and c["params"].keys() & {"command", "patch", "content", "old_string", "old_text", "new_string", "new_text"}:
+                c["full"] = None   # commands and edits are drawn from params: no "show full" for this
+        if not steps:
+            j.update(reasoning=None, reasoning_full=None)
+        if j["compacted"]:         # the page shows a marker; the summary itself is a prompt
+            j.update(content=None, content_full=None)
+        if j["compacted"] or j["kind"]:                      # a marker or a notice: the page draws its text, nothing else
+            j.update(reasoning=None, reasoning_full=None, tool_calls=[], images=[], result=None, wrap=None)
+        elif role == "assistant":
+            waiting = [c["name"] for c in j["tool_calls"]]
+        elif role == "tool":
+            own = j["tool_name"]
+            i = next((i for i, n in enumerate(waiting) if not own or not n or n == own), None)
+            j["result"] = share_drawn((waiting.pop(i) if i is not None else None) or own, j["result"])
+        for k in ("content", "content_full"):                # "[DM from a@b (a)]": the page shows the name only
+            if role == "user" and DM_FROM.match(j[k] or ""):
+                head, nl, rest = j[k].partition("\n")
+                j[k] = re.sub(r"@[^\s,()\]]+", "", head) + nl + rest
+        rows.append(j)
+    title = body.get("title")
+    return {"title": title.strip()[:200] if isinstance(title, str) and title.strip() else session_title(args.db, session) or AGENT,
+            "agent": AGENT, "rows": rows}
+
+
+def share(args, session, body):
+    """POST /share: the preview, or (with the preview's `rev`) the link. A copy that no longer matches is refused."""
+    omit, upto = body.get("omit"), body.get("upto")
+    if not isinstance(upto, int) or not isinstance(omit, list) or not all(isinstance(i, int) for i in omit):
+        return 400, {"error": "bad share request"}
+    copy = share_copy(args, session, body)
+    rev = hashlib.sha256(json.dumps(copy).encode()).hexdigest()
+    copy["saved"] = time.time()
+    if "rev" not in body:
+        return 200, {"rev": rev, "copy": copy}
+    if body["rev"] != rev:
+        return 409, {"error": "the session changed since the preview; check it again"}
+    sid = secrets.token_urlsafe(24)
+    try:
+        fd = os.open(os.path.join(getattr(args, "shares", SHARES), sid + ".json"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(copy, f)
+    except OSError as e:
+        return 500, {"error": f"couldn't save the copy: {e.strerror}"}
+    return 200, {"id": sid}
+
+
+def share_load(folder, sid):
+    """A shared copy by id, or None."""
+    if not (folder and SHARE_ID.fullmatch(sid)):
+        return None
+    try:
+        with open(os.path.join(folder, sid + ".json"), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def shares_list(folder):
+    """Every shared copy, newest first. ponytail: reads each file whole; index them if there are ever hundreds."""
+    ids = [n[:-5] for n in os.listdir(folder) if n.endswith(".json")] if folder and os.path.isdir(folder) else []
+    found = [(i, share_load(folder, i)) for i in ids]
+    return sorted(({"id": i, "title": c["title"], "saved": c["saved"]} for i, c in found if c), key=lambda x: -x["saved"])
+
+
+def share_page(copy, nonce):
+    """One self-contained page: styles, script and transcript inline."""
+    css = web("app.css").replace("url(logo.svg)", f'url("data:image/svg+xml,{quote(web("logo.svg"))}")')
+    data = json.dumps(copy).replace("<", "\\u003c")
+    return ('<!doctype html><html lang=en data-theme=shelf-dark><meta charset=utf-8>'
+            '<meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name=color-scheme content=dark>'
+            f'<title>{html.escape(copy["title"])}</title><style>{css}</style><body class=ob><script type=module nonce="{nonce}">'
+            f'{web("view.js")}\nmount(document.body,{{frozen:{data}}});</script>')
+
+
+POSTS = ("/say", "/stop", "/steer", "/cmd", "/share", "/unshare")
 
 
 def same_origin(origin, host):
@@ -1727,6 +1879,21 @@ def handle_post(args, path, origin, host, raw, root=SKILLS):
         return 400, {"error": "bad session"}
     if sess not in known_sessions(args.db):
         return 400, {"error": "unknown session"}
+    if path in ("/share", "/unshare"):
+        folder = getattr(args, "shares", SHARES)
+        if not folder:
+            return 404, {"error": "sharing is off (OKO_TAIL_SHARES)"}
+        if path == "/share":
+            return share(args, sess, body)
+        try:
+            if not SHARE_ID.fullmatch(str(body.get("id"))):
+                raise FileNotFoundError
+            os.remove(os.path.join(folder, body["id"] + ".json"))
+        except FileNotFoundError:
+            return 404, {"error": "no such link"}
+        except OSError as e:
+            return 500, {"error": f"couldn't turn it off: {e.strerror}"}
+        return 200, {}
     imgs = (body.get("images") or []) if path == "/say" else []
     if not isinstance(imgs, list) or len(imgs) > MAX_IMAGES or not all(isinstance(u, str) and IMAGE.fullmatch(u) for u in imgs):
         return 400, {"error": f"images must be up to {MAX_IMAGES} png/jpeg/gif/webp data URLs"}
@@ -1777,13 +1944,17 @@ def handler(args, auth, hosts=None):
     hosts = host_names() if hosts is None else hosts
 
     class H(BaseHTTPRequestHandler):
-        def gate(self):
-            """Every request, static files and /events included, passes the Host check and auth first.
-            -> False when refused."""
+        def gate(self, login=True):
+            """Every request, static files and /events included, passes the Host check and auth first (a shared copy,
+            login=False, only the Host check). -> False when refused."""
+            # A proxy that lets /s/ past its login may match the cleaned path but send us the raw one: "/rows/../s/x"
+            if ".." in unquote(self.path.partition("?")[0]).split("/"):
+                self.send_data(b"bad path\n", "text/plain; charset=utf-8", 400)
+                return False
             if not host_ok(hosts, self.headers.get("Host")):
                 self.send_data(b"unknown host name: add it to OKO_TAIL_HOSTNAMES\n", "text/plain; charset=utf-8", 421)
                 return False
-            if authorized(auth, self.headers, self.client_address[0]):
+            if not login or authorized(auth, self.headers, self.client_address[0]):
                 return True
             self.send_response(401)
             if auth["user"]:
@@ -1797,7 +1968,21 @@ def handler(args, auth, hosts=None):
                 pass
             return False
 
+        def shared(self, sid):
+            """One frozen copy, no login. `sandbox` gives it an origin of its own: no cookies, no way into this page."""
+            if not self.gate(login=False):
+                return
+            copy, nonce = share_load(getattr(args, "shares", SHARES), sid), secrets.token_urlsafe(16)
+            self.public = ("default-src 'none'; script-src 'nonce-" + nonce + "'; style-src 'unsafe-inline'; img-src data:; "
+                           "base-uri 'none'; form-action 'none'; sandbox allow-scripts allow-popups "
+                           "allow-popups-to-escape-sandbox allow-downloads")
+            if not copy:
+                return self.send_data(b"This link is off or never existed.\n", "text/plain; charset=utf-8", 404)
+            self.send_data(share_page(copy, nonce).encode(), "text/html; charset=utf-8")
+
         def do_GET(self):
+            if getattr(args, "shares", SHARES) and self.path.startswith("/s/"):
+                return self.shared(self.path[3:].partition("?")[0])
             if not self.gate():
                 return
             q = parse_qs(urlparse(self.path).query)
@@ -1845,6 +2030,8 @@ def handler(args, auth, hosts=None):
                     items, busy, sid = None, None, None
                 data, ctype = json.dumps({"items": items or [], "socket": items is not None,
                                           "busy": bool(busy), "session_id": sid}).encode(), "application/json"
+            elif urlparse(self.path).path == "/shares":
+                data, ctype = json.dumps({"shares": shares_list(getattr(args, "shares", SHARES))}).encode(), "application/json"
             elif urlparse(self.path).path == "/cmds":
                 cmds = socket_commands(getattr(args, "home", HOME)) if sess == main_session(args.db) else None
                 data = json.dumps({"commands": cmds or COMMANDS, "socket": bool(cmds),
@@ -1880,7 +2067,12 @@ def handler(args, auth, hosts=None):
                 data, ctype = page(args, sess).encode(), "text/html; charset=utf-8"
             self.send_data(data, ctype)
 
+        public = ""             # a shared copy's own policy
+
         def end_headers(self):
+            if self.public:
+                self.send_header("Content-Security-Policy", self.public)
+                self.send_header("X-Robots-Tag", "noindex, nofollow, noarchive")
             self.send_header("X-Frame-Options", "DENY")            # never framed: no clickjacking a Send or Stop
             self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
             self.send_header("Referrer-Policy", "no-referrer")     # remote http(s) images never learn our URL
@@ -2263,6 +2455,99 @@ def selftest_images(tmp):
     assert part_image({"type": "input_image", "image_url": "data:image/gif;base64,R0"}) == "data:image/gif;base64,R0"
     assert render(rs[1], 0)[2] == ["look\n[2 images]"]
     assert render(rs[8], 0)[2] == ["Here's the couch.\n[1 image]"]     # terminal mode hides the tag too
+
+
+def selftest_share(A):
+    """Sharing over real HTTP: the copy is filtered and frozen, only /s/<id> skips the login, revoking works."""
+    import tempfile
+    d = tempfile.mkdtemp()
+    db, folder = os.path.join(d, "s.db"), os.path.join(d, "shares")
+    os.mkdir(folder)
+    png = b"\x89PNG\r\n\x1a\n" + b"0" * 8
+    with open(os.path.join(d, "p.png"), "wb") as f:
+        f.write(png)
+    con = sqlite3.connect(db)
+    con.execute("create table messages (id integer primary key, session_id, role, timestamp, content, tool_calls, tool_name, "
+                "reasoning, active default 1, _compressed_summary default 0, display_kind, api_content)")
+    con.execute("create table sessions (id primary key, source, title, started_at, last_activity_at)")
+    con.execute("insert into sessions values ('s','zulip','T</script><b>',0,5)")
+    tc = json.dumps([{"function": {"name": "terminal", "arguments": '{"command":"ls","path":"%s"}' % os.path.join(d, "p.png")}}])
+    R = [("s", "system", "SYSTEM-PROMPT", None, None, None, 0), ("s", "user", "[DM from a-bot@x.example (a)]\nsetup", None, None, None, 0),
+         ("s", "user", "hello [Image attached at: %s]" % os.path.join(d, "p.png"), None, None, None, 0),
+         ("s", "assistant", "", tc, None, "THOUGHT", 0), ("s", "tool", "TOOL-OUT", None, "terminal", None, 0),
+         ("s", "assistant", "reply", None, None, "THOUGHT", 0), ("s", "user", "SUMMARY-PROMPT", None, None, None, 1),
+         ("x", "user", "OTHER-SESSION", None, None, None, 0), ("s", "user", "LATER", None, None, None, 0)]
+    con.executemany("insert into messages (session_id, role, content, tool_calls, tool_name, reasoning, _compressed_summary, "
+                    "timestamp) values (?,?,?,?,?,?,?,1)", R)
+    con.commit()
+    auth = auth_config({"OKO_TAIL_USER": "u", "OKO_TAIL_PASSWORD": "selftest-only", "OKO_TAIL_AUTH_HEADER": "Remote-User"})
+    ns = argparse.Namespace(**{**vars(A), "db": db, "interval": 2.0, "width": 2000, "shares": folder, "session": "s"})
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), handler(ns, auth))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    good = {"Authorization": "Basic " + base64.b64encode(b"u:selftest-only").decode(), "Content-Type": "application/json"}
+
+    def hit(path, body=None, headers=good):
+        c = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=5)     # sends the path as written
+        c.request("POST" if body is not None else "GET", path, body and json.dumps(body), headers)
+        res = c.getresponse()
+        return res.status, res.headers, res.read().decode()
+
+    def post(**kw):
+        code, _, text = hit("/share", {"session": "s", "steps": True, "omit": [], "upto": 8, **kw})
+        return code, json.loads(text), text
+    try:
+        code, j, text = post()
+        assert code == 200 and [r["id"] for r in j["copy"]["rows"]] == [2, 3, 4, 5, 6, 7], j
+        assert not any(x in text for x in ("SYSTEM-PROMPT", "SUMMARY-PROMPT", "OTHER-SESSION", "LATER", "x.example"))
+        assert j["copy"]["rows"][1]["images"] == ["data:image/png;base64," + base64.b64encode(png).decode()]
+        assert j["copy"]["rows"][2]["tool_calls"][0]["images"] == [] and not os.listdir(folder)    # a preview saves nothing
+        assert [r["id"] for r in post(omit=[4])[1]["copy"]["rows"]] == [2, 3, 6, 7]        # a left-out step takes its result along
+        bare = post(steps=False, omit=[2])
+        assert [r["id"] for r in bare[1]["copy"]["rows"]] == [3, 6, 7] and not any(x in bare[2] for x in ("TOOL-OUT", "THOUGHT"))
+        # what the page never draws isn't in the copy either (session h)
+        long = "x" * 3000
+        hidden = [("assistant", "stopped", tc, None, "HIDDEN", "hidden"),
+                  ("assistant", "", json.dumps([{"function": {"name": n, "arguments": json.dumps(a)}} for n, a in (
+                      ("web_search", {"query": "q"}), ("write_file", {"path": "f", "content": long + "HIDDEN"}),
+                      ("terminal", {"command": long + "HIDDEN"}), ("web_extract", {"urls": long + "SEEN3"}))]), None, None, None),
+                  ("tool", json.dumps({"data": {"web": [{"title": "SEEN1", "url": "https://a.example", "raw": "HIDDEN"}], "q": "HIDDEN"},
+                                       "took": "SEEN2"}), None, None, None, None),       # no tool_name: the first call's result
+                  ("tool", json.dumps({"results": [{"url": "https://b.example", "content": "SEEN4", "raw_content": "HIDDEN"}]}),
+                   None, "web_extract", None, None),
+                  ("tool", json.dumps({"matches": [{"path": "SEEN5", "line": 1, "ctx": "HIDDEN"}]}), None, "search_files", None, None)]
+        con.execute("insert into sessions values ('h','zulip','H',0,5)")
+        con.executemany("insert into messages (session_id, role, content, tool_calls, tool_name, reasoning, display_kind, timestamp) "
+                        "values ('h',?,?,?,?,?,?,1)", hidden)
+        con.commit()
+        text = post(session="h", upto=99)[2]
+        assert "HIDDEN" not in text and all(f"SEEN{i}" in text for i in range(1, 6)), text
+        assert post(omit=[2], rev=j["rev"])[0] == 409 and post(omit="x")[0] == 400 and post(upto=None)[0] == 400
+        sid = post(rev=j["rev"])[1]["id"]
+        assert SHARE_ID.fullmatch(sid) and os.stat(os.path.join(folder, sid + ".json")).st_mode & 0o777 == 0o600
+        con.execute("update messages set content='EDITED' where id=6")
+        con.commit()
+        code, h, text = hit("/s/" + sid, headers={})
+        assert code == 200 and "reply" in text and "EDITED" not in text and "T</script>" not in text             # frozen, escaped
+        csp = " ".join(h.get_all("Content-Security-Policy"))
+        assert "default-src 'none'" in csp and "sandbox" in csp and "connect-src" not in csp and "allow-same-origin" not in csp
+        assert "noindex" in h["X-Robots-Tag"] and h["Referrer-Policy"] == "no-referrer" and h["Cache-Control"] == "no-store"
+        # nothing else opens up: no login, or a path a proxy would clean into /s/, gets no further than before
+        for path in ("/", "/shares", "/rows?session=s", "/view.js", "/s", "/img?id=3&n=0"):
+            assert hit(path, headers={})[0] == 401, path
+        for path in ("/rows/../s/" + sid, "/events/%2e%2e/s/" + sid, "/s/../rows", "/s/%2e%2e/rows"):
+            assert hit(path, headers={"Remote-User": "me"})[0] == 400, path
+        for path in ("/s/", "/s/x", "/s/" + sid + "/", "/s/" + sid + ".json", "/s/" + "a" * 32):
+            assert hit(path, headers={})[0] == 404, path
+        assert hit("/s/" + sid, headers={"Host": "rebound.example"})[0] == 421
+        assert hit("/share", {"session": "s"}, {"Content-Type": "application/json"})[0] == 401
+        assert hit("/unshare", {"session": "s", "id": sid}, {"Content-Type": "application/json"})[0] == 401
+        assert [x["id"] for x in json.loads(hit("/shares")[2])["shares"]] == [sid]
+        assert hit("/unshare", {"session": "s", "id": "../s"})[0] == 404
+        assert hit("/unshare", {"session": "s", "id": sid})[0] == 200 and hit("/s/" + sid, headers={})[0] == 404
+        ns.shares = ""                                                                     # off: no route, no endpoint
+        assert hit("/s/" + sid, headers={})[0] == 401 and post()[0] == 404 and not boot_cfg(ns, "s")["share"]
+    finally:
+        srv.shutdown()
 
 
 def selftest():
@@ -2948,6 +3233,7 @@ def selftest_gateway(db):
     assert skills_list("/dev/null", g + "0", sk) == [{"name": "deep-skill", "desc": "does a thing"}]
     selftest_socket(A, post)
     selftest_http(A)
+    selftest_share(A)
     # a dead gateway: offline, says so, never starts a run
     dead = argparse.Namespace(db=db, session="s", width=0, env=env, gateway="http://127.0.0.1:9", home=nohome)
     assert gateway_up(dead.gateway) is False

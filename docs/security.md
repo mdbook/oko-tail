@@ -41,6 +41,9 @@ For forward auth instead, use your identity provider's proxy integration and set
 must authenticate the user, strip client copies, and set it only after login. Set
 `OKO_TAIL_TRUSTED_PROXIES` to that proxy's address, not a whole container network.
 
+Shared links are the one thing that skips the login. They're off by default; see
+[Sharing](sharing.md) for what they expose and the proxy rule they need.
+
 ## Behind another dashboard
 
 For a server-side dashboard proxy, add `OKO_TAIL_PROXY_SECRET_FILE` to require proof from the

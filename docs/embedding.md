@@ -50,6 +50,7 @@ scrolls inside the element and pins its composer and panels to it, so give the e
 | `brand` | `base + 'brand'` when `cfg.brand` | the brand image URL, or `null` for none |
 | `onStatus` | none | `onStatus({kind, busy, unread, title, text})`; the page sets its tab title and favicon instead |
 | `storePrefix` | `'oko.'` | prefix for the view's `localStorage` keys (theme, panel settings, snippets, the send queue) |
+| `frozen` | none | a shared copy to draw instead of a live session (see [Sharing](sharing.md)); the view then makes no requests |
 | `readOnly` | none | a hint string: watch only (see below) |
 
 `kind` is `''` (idle), `'busy'`, `'compact'`, `'unread'` or `'off'` (stream down or agent offline).

@@ -37,6 +37,7 @@ def test_proxy_secret_http_gate(server, local_temp, supplied, expected):
     auth = server.auth_config({"OKO_TAIL_AUTH_HEADER": "Remote-User", "OKO_TAIL_PROXY_SECRET_FILE": str(secret)})
     cls = server.handler(argparse.Namespace(), auth)
     request = cls.__new__(cls)  # drive the real HTTP gate without opening a listening socket
+    request.path = "/"
     request.headers = Message()
     request.headers["Host"] = "localhost"
     request.headers["Remote-User"] = "me"
