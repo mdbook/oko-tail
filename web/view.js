@@ -106,8 +106,6 @@ function skeleton(){
     h('form',{id:'compose',hidden:true},
       h('div',{id:'slash',role:'listbox',hidden:true}),h('div',{id:'thumbs',hidden:true}),
       h('div',{id:'queue',hidden:true,'aria-live':'polite','aria-label':'Queued messages'}),
-      h('div',{id:'appr',hidden:true,role:'group','aria-label':'Answer an approval prompt'},h('span',{text:'If '+AG+' is asking to run a command:'}),
-        btn({'data-cmd':'approve',text:'Approve'}),btn({'data-cmd':'approve session',text:'For this session'}),btn({'data-cmd':'deny',class:'no',text:'Deny'})),
       h('div',{class:'box'},
         btn({id:'attach',title:'Attach images (or paste / drop them)','aria-label':'Attach images'},ic(null,'M10.5 4.5 5.4 9.6a1.4 1.4 0 0 0 2 2l5.3-5.3a2.8 2.8 0 0 0-4-4L3.4 7.6a4.2 4.2 0 0 0 6 6l4.1-4.1')),
         h('input',{id:'file',type:'file',accept:'image/png,image/jpeg,image/gif,image/webp',multiple:true,hidden:true}),
@@ -1093,22 +1091,9 @@ async function openBrowse(){
 }
 $('browse').onclick=openBrowse;
 brw.onclick=e=>{if(e.target===brw)brw.hidden=true};
-// A blocked shell command waits for /approve in hermes' memory, which nothing here can see: offer the answers
-// once a command-running tool has sat for a while in the main session. A wrong guess just gets "nothing to approve".
-const appr=$('appr'), SHELLY=/terminal|shell|exec|bash|command|process/i;
-function syncAppr(){
-  const now=Date.now()/1000;
-  const on=cur===CFG.main&&SOCK&&(running(live)?stageOf(live)==='tool'&&SHELLY.test(live.tool||'')&&now-(live.stage_ts||live.started)>=8
-    :!!turn&&turn.phase!=='model'&&SHELLY.test(turn.phase)&&now-turn.since_ts>=8);
-  if(appr.hidden===on)appr.hidden=!on;
-}
 // "held" = the agent queued it behind the running turn: that answer is NOT delivered, and the turn may be waiting on it
 const said=(j,what)=>j.held?'/'+what+' is queued behind the running turn, not delivered. Answer in your chat app instead.'
   :(j.messages||[]).join('\n')||'Sent /'+what+'.';
-for(const b of appr.querySelectorAll('button'))b.onclick=async()=>{
-  const [name,...a]=b.dataset.cmd.split(' ');
-  try{const j=await post('cmd',{session:cur,name,args:a.join(' ')});cnote(said(j,b.dataset.cmd),j.held)}
-  catch(e){cnote(e.message,true)}};
 
 // ---- status line
 let baseTitle=EMBED?AG:document.title, unread=0, wasBusy=false, conn=true;
@@ -1130,7 +1115,6 @@ function tab(){
 function tick(){tick1();tab()}
 function tick1(){
   if(!ok)return;
-  syncAppr();
   const prog=turn&&turn.progress;      // the plugin's live stage for a turn this page didn't send
   B.dataset.phase=compacting?'compact':running(live)?stageOf(live):prog?prog.stage
     :turn?(turn.phase==='model'?'wait':'tool'):'';
@@ -1200,7 +1184,7 @@ function syncSend(){qLabel()} // the box never locks: what can't go now waits in
 if(SINGLE){compose.hidden=false;B.classList.add('composing')} // a turn needs a concrete session, not '*'
 const RO=OPT.readOnly||'';
 if(RO){B.classList.add('readonly');msgBox.disabled=sendBtn.disabled=true;msgBox.placeholder=RO}
-// Reserve exactly the fixed composer's height, including queues, approvals, notes and safe area.
+// Reserve exactly the fixed composer's height, including queues, notes and safe area.
 // CSS uses this only on phones; desktop spacing is unchanged.
 observe(()=>{
   RT.style.setProperty('--compose-h',compose.getBoundingClientRect().height+'px');

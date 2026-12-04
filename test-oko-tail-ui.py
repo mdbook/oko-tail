@@ -770,22 +770,6 @@ try:
         pg2.click("#brw .bacts .chip:text('Approve')"); pg2.wait_for_timeout(600)
         assert said[-1] == {"op": "say", "text": "/memory approve ab12cd34"}, said[-1]
         pg2.keyboard.press("Escape"); assert e2("document.getElementById('brw').hidden")
-        # Keep the fixture busy in the DB too: an idle SSE heartbeat must not clear the injected
-        # shell-tool state between Approve and Deny (the same race as the keyboard-stop fixture).
-        approval_time = time.time() - 20
-        approval_user = con.execute("insert into messages (session_id,role,timestamp,content) values ('s','user',?,?)",
-                                    (approval_time - 1, "synthetic approval turn")).lastrowid
-        approval_tool = con.execute("insert into messages (session_id,role,timestamp,content,tool_calls) values ('s','assistant',?,?,?)",
-                                    (approval_time, "", call("terminal", {"command": "example command"}))).lastrowid
-        con.commit()
-        pg2.wait_for_function("!document.getElementById('appr').hidden", timeout=3000)
-        pg2.click("#appr button:text('For this session')"); pg2.wait_for_timeout(500)
-        assert said[-1] == {"op": "say", "text": "/approve session"}, said[-1]
-        assert e2("[...document.querySelectorAll('#appr button')].map(b=>b.textContent)") == ["Approve", "For this session", "Deny"]
-        pg2.click("#appr button:text('Deny')"); pg2.wait_for_timeout(500)                  # held = queued, never "Sent"
-        assert "not delivered" in e2("document.getElementById('cnotes').textContent"), e2("document.getElementById('cnotes').textContent")
-        con.execute("delete from messages where id in (?,?)", (approval_user, approval_tool)); con.commit()
-        e2("handle({rows:[],gateway:true})"); pg2.wait_for_function("document.getElementById('appr').hidden", timeout=3000)
         # Phone sweep: the same controls remain usable without consuming the input row.
         def phone_fits():
             header = e2("""(()=>{
@@ -854,10 +838,10 @@ try:
             pg2.wait_for_function("document.querySelector('#brw .btabs .chip')")
             phone_fits(); pg2.keyboard.press("Escape")
             pg2.keyboard.press("?"); phone_fits(); pg2.keyboard.press("Escape")
-            e2("queue=[{text:'queued '+ 'path'.repeat(100),images:[]}]; qFail='retry later';renderQ();document.getElementById('appr').hidden=false;cnote('A long status '+ 'word'.repeat(100))")
+            e2("queue=[{text:'queued '+ 'path'.repeat(100),images:[]}]; qFail='retry later';renderQ();cnote('A long status '+ 'word'.repeat(100))")
             pg2.wait_for_timeout(100); phone_fits()
-            assert e2("parseFloat(getComputedStyle(document.querySelector('main')).paddingBottom)>=compose.getBoundingClientRect().height"), "queue/approval growth is reserved"
-            e2("queue=[];qFail=null;renderQ();document.getElementById('appr').hidden=true;cnote('')")
+            assert e2("parseFloat(getComputedStyle(document.querySelector('main')).paddingBottom)>=compose.getBoundingClientRect().height"), "queue growth is reserved"
+            e2("queue=[];qFail=null;renderQ();cnote('')")
             if os.environ.get("UI_SHOT"):
                 pg2.screenshot(path=os.environ["UI_SHOT"].replace(".png", f"-mobile-{width}.png"), animations="disabled")
         pg2.set_viewport_size({"width": 1200, "height": 800})

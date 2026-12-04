@@ -55,8 +55,8 @@
 - **What the agent keeps** (the folder button, or press `b`): its memory notes, what it knows about
   you, its skills (open one to read it), cron jobs, and memory or skill writes staged for your
   approval, read straight from `$HERMES_HOME`. With the [command socket](plugins.md#the-command-socket),
-  staged writes approve or reject in one click, and when a shell command has been waiting a while
-  the input box offers the agent's own `/approve` (once or for the session) and `/deny`. "Always" stays a typed command on purpose.
+  staged writes approve or reject in one click. To answer a command approval prompt, type `/approve`,
+  `/approve session` or `/deny` in the message box.
 - **Navigation and notifications.** A session switcher, search across the whole session, compaction
   markers, labels on failed turns, and a desktop notification when a reply lands. The browser tab
   follows along too: the title carries the status line and the icon gets a dot (amber busy, blue
