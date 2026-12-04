@@ -62,6 +62,8 @@ SOCK = os.path.expanduser(os.environ.get("OKO_TAIL_SOCKET", ""))  # command sock
 PROGRESS = os.path.expanduser(os.environ.get("OKO_TAIL_PROGRESS_SOCKET", ""))
 PROGRESS_NAME = "oko-tail-progress.sock"
 GATEWAY = os.environ.get("HERMES_GATEWAY") or "http://127.0.0.1:8642"  # hermes gateway session API (loopback)
+# OKO_TAIL_APPROVE_BAR: on by default; 0/off/false/no never builds the approve/deny bar above the message box.
+APPROVE_BAR = os.environ.get("OKO_TAIL_APPROVE_BAR", "on").strip().lower() not in ("0", "off", "false", "no")
 AGENT = os.environ.get("OKO_TAIL_AGENT") or "hermes"  # what the page calls the agent
 # OKO_TAIL_BRAND: an image file (svg/png/jpeg/webp/gif) shown in the header as your agent's brand mark. Unset: none.
 BRAND = os.path.expanduser(os.environ.get("OKO_TAIL_BRAND", ""))
@@ -740,6 +742,7 @@ def check(args):
          env("OKO_TAIL_PROGRESS_SOCKET", "HERMES_HOME"),
          "" if prog else "absent: a turn started elsewhere shows the database's phase, not live thinking/writing"),
         ("ok", "agent", AGENT, env("OKO_TAIL_AGENT"), ""),
+        ("ok", "approve", "on" if APPROVE_BAR else "off", env("OKO_TAIL_APPROVE_BAR"), ""),
         ("ok" if not HOST_HOME or os.path.isdir(HOST_HOME) else "warn", "host home", HOST_HOME or "-",
          env("OKO_TAIL_HOST_HOME"),
          "" if not HOST_HOME else
@@ -821,7 +824,8 @@ def brand():
 def boot_cfg(args, sess):
     """The page's boot config, also served as GET /cfg for clients that render their own UI."""
     return {"session": sess, "main": main_session(args.db), "agent": AGENT, "ms": int(args.interval * 1000),
-            "sessions": sessions_list(args.db), "peers": PEERS, "owner": OWNER[1], "brand": bool(brand_type())}
+            "sessions": sessions_list(args.db), "peers": PEERS, "owner": OWNER[1], "brand": bool(brand_type()),
+            "approve_bar": APPROVE_BAR}
 
 
 def page(args, sess):
@@ -2509,6 +2513,7 @@ def selftest():
     assert cfg["session"] == "s" and cfg["ms"] == 2000 and [x["id"] for x in cfg["sessions"]] == ["s", "x"], cfg
     assert cfg["agent"] == AGENT and cfg["peers"] == PEERS and "__AGENT__" not in pg and f"<title>{AGENT} " in pg
     assert boot_cfg(argparse.Namespace(db=db, interval=2.0), "s") == cfg and cfg["brand"] is bool(brand_type())
+    assert cfg["approve_bar"] is True and APPROVE_BAR is True            # on unless OKO_TAIL_APPROVE_BAR says off
     AGENT = "<b>&"                                                            # the name is escaped into the HTML
     pg = page(argparse.Namespace(db=db, interval=2.0), "s")
     assert "<b>&" not in pg.split('<script id=cfg')[0] and "&lt;b&gt;&amp;" in pg

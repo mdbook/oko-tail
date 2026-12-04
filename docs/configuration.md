@@ -15,6 +15,7 @@ single-profile hermes install.
 | `HERMES_GATEWAY` | `http://127.0.0.1:8642` | the gateway's API server |
 | `API_SERVER_KEY` | read from `$HERMES_HOME/.env` | overrides the key file, e.g. when the agent's `.env` isn't readable from here |
 | `OKO_TAIL_AGENT` | `hermes` | the agent's display name on the page |
+| `OKO_TAIL_APPROVE_BAR` | `on` | the approve/deny bar that offers `/approve` and `/deny` above the message box when a shell command has been waiting. `off` (also `0`, `false`, `no`) never builds it; typed commands still work |
 | `OKO_TAIL_BRAND` | none | path to your agent's logo (`.svg`, `.png`, `.jpg`, `.webp` or `.gif`), shown small in the header. Served at `/brand`, read per request |
 | `OKO_TAIL_PEERS` | none | other agents' tails for the session list, `name=url` comma-separated (`staging=/staging/,work=https://agent.example.com`). Run one oko-tail per agent (each with its own `HERMES_HOME` and port) and list the others here |
 | `OKO_TAIL_MAIN_ROUTE` | none | a gateway routing key, such as your own DM's. The page opens on the session it routes to and follows it across `/new`. |

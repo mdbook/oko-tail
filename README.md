@@ -120,7 +120,7 @@ both commands. Run `python3 oko-tail.py` without `--serve` for a terminal view.
   and writing for those other turns needs the [bundled progress plugin](docs/plugins.md#live-progress-for-turns-you-didnt-send).
 - **Agent controls:** sessions, search, token usage, memory and skills. Context and usage separates
   window occupancy from session totals, labels estimates, and follows your theme. Full slash commands,
-  approving staged writes and Stop for turns started elsewhere need a compatible command-socket plugin.
+  approval actions and Stop for turns started elsewhere need a compatible command-socket plugin.
   **That command plugin is unpublished and is not included here.** The
   [plugin guide](docs/plugins.md#the-command-socket) lists what works without it.
 - **Comfortable reading:** four themes, keyboard shortcuts, mobile layout and notifications.
