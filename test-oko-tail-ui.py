@@ -138,6 +138,14 @@ def fake_agent(home):
     return f"http://127.0.0.1:{g.server_address[1]}", said
 
 
+def until(page, js, secs=10):
+    """Poll an expression with evaluate: a shared page's CSP has no unsafe-eval, which wait_for_function's polling needs."""
+    for _ in range(secs * 10):
+        if page.evaluate(js): return
+        page.wait_for_timeout(100)
+    raise AssertionError("timed out: " + js)
+
+
 def peek(page):
     """The view is an ES module, so its state isn't global. Serve this page a view.js that also exposes an
     evaluator inside mount(), so the checks below can read and drive it by name; the shipped file has none."""
@@ -963,6 +971,27 @@ try:
         pg.click("#shr .ctx-tab:nth-child(2)"); pg.click(".shr-list button:has-text('Turn off')"); pg.click(".shr-list button:has-text('for good')")
         pg.wait_for_function("document.querySelector('.shr-list').textContent.includes('No shared links')")
         assert pg4.goto(url).status == 404
+        # a live link: the same page plus a read-only stream. A message sent later shows up; turning the link off says so
+        pg.goto(f"http://127.0.0.1:{port}/?session=s"); pg.wait_for_function("document.querySelectorAll('.row.in').length>4")
+        pg.click("#share"); pg.wait_for_function(pv + "?.querySelectorAll('.row.in').length>0")
+        assert "won't show up" in ev("document.querySelector('.shr-foot').textContent")
+        pg.click("#shr .chip:has-text('Live')"); assert "as they happen" in ev("document.querySelector('.shr-foot').textContent")
+        if os.environ.get("UI_SHOT"): pg.screenshot(path=os.environ["UI_SHOT"].replace(".png", "-share-live.png"), animations="disabled")
+        pg.wait_for_function("!document.querySelector('.shr-foot .shr-go').disabled")
+        pg.click(".shr-foot .shr-go"); pg.wait_for_selector(".shr-done a"); lurl = ev("document.querySelector('.shr-done a').href")
+        assert "keeps up" in ev("document.querySelector('.shr-done').textContent")
+        pg5 = b.new_context(viewport={"width": 1200, "height": 800}).new_page(); reqs = []
+        pg5.on("pageerror", lambda e: errs.append("live page: " + str(e.stack or e))); pg5.on("request", lambda q: q.url.startswith("http") and reqs.append(q.url))
+        pg5.goto(lurl); pg5.wait_for_selector(".row")
+        until(pg5, "document.getElementById('state').textContent==='Live'")
+        assert pg5.evaluate("[document.querySelectorAll('textarea,#compose,#sess,#browse,#share').length,document.getElementById('state').offsetParent!==null]") == [0, True]
+        con.execute("insert into messages (session_id,role,timestamp,content) values ('s','assistant',?,'live hello')", (time.time(),)); con.commit()
+        until(pg5, "document.body.textContent.includes('live hello')")
+        assert reqs[0] == lurl and len(reqs) == 2 and reqs[1].startswith(lurl + "/events?after="), reqs
+        if os.environ.get("UI_SHOT"): pg5.screenshot(path=os.environ["UI_SHOT"].replace(".png", "-shared-live.png"), animations="disabled")
+        pg.click("#shr .ctx-tab:nth-child(2)"); pg.wait_for_function("document.querySelector('.shr-list').textContent.includes(', live')")
+        pg.click(".shr-list button:has-text('Turn off')"); pg.click(".shr-list button:has-text('for good')")
+        until(pg5, "document.getElementById('state').textContent==='This link was turned off'")
         # images ride along inside the copy
         pg.goto(f"http://127.0.0.1:{port}/?session=img"); pg.wait_for_function("document.querySelectorAll('.row.in').length>0")
         pg.click("#share"); pg.wait_for_function(pv + "?.querySelectorAll('.imgs img').length===2 && [..." + pv + ".querySelectorAll('.imgs img')].every(i=>i.naturalWidth===1&&i.src.startsWith('data:'))")

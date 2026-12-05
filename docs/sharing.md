@@ -4,8 +4,9 @@ The share button in the header makes a read-only copy of the session you're look
 its own link. Whoever has the link can read that copy without logging in. Everything else still
 needs the login.
 
-A copy is a snapshot. Messages sent after you make it never show up in it, and editing or deleting the
-session doesn't change it.
+By default a copy is a snapshot. Messages sent after you make it never show up in it, and editing or
+deleting the session doesn't change it. Choose **Live** and the page also keeps up with the session: new
+messages appear as they happen (see [Live links](#live-links)).
 
 ## Turn it on
 
@@ -29,7 +30,7 @@ login, it also has to let the links through; see below.
 1. Click the share button. The preview is the page your link will show.
 2. Give it a title, and choose whether to include tool steps (tool calls, their output and the agent's
    thinking) and setup messages (everything before your first message, plus notes from jobs and other
-   agents).
+   agents). Switch **Live** on if the page should keep up with new messages.
 3. Hover a message and click **leave out** to drop just that one.
 4. Click **Create link**.
 
@@ -38,6 +39,22 @@ and nothing is redacted for you.
 
 **Shared links** in the same dialog lists every link in the folder, with a button to copy it or turn it
 off. Turning one off deletes the copy. People who already opened it may have saved it.
+
+## Live links
+
+A live link shows the copy you previewed, then streams every message that arrives after it, with the same
+choices applied: tool steps and setup messages (job and gate notes, other agents' DMs, notices) stay out
+if you left them out, and system prompts never go out. The page shows a **Live** marker, and a viewer who
+has scrolled up gets a "new steps below" button instead of being dragged down. It can't send anything:
+the page has no message box and no controls, and its one request is to read the stream.
+
+The stream (`/s/<id>/events`) serves only that link's own session and the rows built through its saved
+choices, read-only. Messages you left out by hand before creating the link are out of the copy; messages
+that arrive later can't be picked one by one. If you want to curate, use a snapshot.
+
+Turning a live link off ends its open streams within a second, and its page then reads "This link was turned
+off". Each open stream holds a thread, so oko's tail refuses new ones past 100 at a time (the viewer sees
+"Reconnecting" and tries again).
 
 ## What a copy holds
 
@@ -50,7 +67,7 @@ Your own messages are labelled *you* unless `OKO_TAIL_OWNER` gives you a name.
 ## Letting links through a login proxy
 
 Links look like `https://agent.example.com/s/<32 characters>`. Let exactly that path skip the login, for
-GET requests only, and:
+GET requests only. A live link also needs `/s/<32 characters>/events` (a second rule, below). And:
 
 - **Strip the login header** (`OKO_TAIL_AUTH_HEADER`) from these requests, as you do everywhere else. Without
   that, a visitor could send their own.
@@ -71,6 +88,16 @@ agent.example.com {
         rewrite * /s/{re.share.1}?
         reverse_proxy 127.0.0.1:9120
     }
+
+    # live links only: the stream. The query carries where the page ends, so keep it.
+    @live {
+        method GET
+        path_regexp live ^/s/([A-Za-z0-9_-]{32})/events$
+    }
+    handle @live {
+        rewrite * /s/{re.live.1}/events?{query}
+        reverse_proxy 127.0.0.1:9120
+    }
     handle {
         forward_auth auth.example.com {
             uri /verify
@@ -85,4 +112,5 @@ agent.example.com {
 
 The link's id is 192 random bits. The page is one self-contained document: its content security policy
 blocks every request it could make and puts it in a sandbox with an origin of its own, so it has no
-access to your login or the live page. It's sent with `noindex`, `no-referrer` and `no-store`.
+access to your login or the live page. (A live link's page may also read its own host, and that host only
+answers `/s/<id>/events` without a login; the browser sends no cookies from the sandbox.) It's sent with `noindex`, `no-referrer` and `no-store`.

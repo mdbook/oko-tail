@@ -1604,6 +1604,8 @@ def socket_cmd(text, home=HOME):
 # Shared copies (docs/sharing.md): one JSON file per link in OKO_TAIL_SHARES, written once and served at /s/<id> without
 # a login. The page is self-contained and its CSP forbids every request, so it can't reach the live session.
 SHARE_ID = re.compile(r"[A-Za-z0-9_-]{32}")
+SHARE_STREAM_TIMEOUT = 20     # a live stream's write deadline (s); a viewer that stops reading is cut off, which frees its slot
+SHARE_STREAMS, SHARE_STREAMS_MAX = [0], 100     # open live streams: each holds a thread, and anyone with a link can open one
 
 
 def share_images(args, mid, srcs):
@@ -1654,8 +1656,14 @@ def share_drawn(name, r):
     return r
 
 
-def share_copy(args, session, body):
-    """The copy `body` asks for -> {title, agent, rows}. Only what the page shows of user, assistant and tool rows."""
+# User rows the page files under setup (view.js INBOUND, the sys ones; keep in step): a live link drops these when setup is left out.
+SHARE_SYS = re.compile(r"\[(?:IMPORTANT: Background process |Portcullis\]|System note:)|\U0001F3AB Vikunja ")
+
+
+def share_copy(args, session, body, after=0):
+    """The copy `body` asks for -> {title, agent, rows}. Only what the page shows of user, assistant and tool rows.
+    `after`: only rows past it are returned and given images (a live link asks again at every change; the earlier
+    rows still run, they set which tool results to keep). `hide_setup` drops notices, peers' DMs and job/gate notes."""
     steps, omit, upto = bool(body.get("steps")), set(body["omit"]), body["upto"]
     rows, cut = [], False          # cut: the last assistant row was left out, so its tool results go too
     waiting = []                   # names of the calls still without a result, matched up the way the page does it
@@ -1668,7 +1676,10 @@ def share_copy(args, session, body):
         if mid in omit or (role != "user" and cut) or (role == "tool" and not steps):
             continue
         j = row_json(row, args.width)
-        j.update(session="copy", images=share_images(args, mid, j["images"]) if role != "tool" else [])
+        if body.get("hide_setup") and role == "user" and (j["kind"] or j["peer"] or DM_FROM.match(j["content"] or "")
+                                                          or SHARE_SYS.match(j["content"] or "")):
+            continue
+        j.update(session="copy", images=share_images(args, mid, j["images"]) if role != "tool" and mid > after else [])
         for c in j["tool_calls"]:
             c["images"] = []
             if c["params"] and c["params"].keys() & {"command", "patch", "content", "old_string", "old_text", "new_string", "new_text"}:
@@ -1689,7 +1700,8 @@ def share_copy(args, session, body):
             if role == "user" and DM_FROM.match(j[k] or ""):
                 head, nl, rest = j[k].partition("\n")
                 j[k] = re.sub(r"@[^\s,()\]]+", "", head) + nl + rest
-        rows.append(j)
+        if mid > after:
+            rows.append(j)
     title = body.get("title")
     return {"title": title.strip()[:200] if isinstance(title, str) and title.strip() else session_title(args.db, session) or AGENT,
             "agent": AGENT, "rows": rows}
@@ -1698,7 +1710,8 @@ def share_copy(args, session, body):
 def share(args, session, body):
     """POST /share: the preview, or (with the preview's `rev`) the link. A copy that no longer matches is refused."""
     omit, upto = body.get("omit"), body.get("upto")
-    if not isinstance(upto, int) or not isinstance(omit, list) or not all(isinstance(i, int) for i in omit):
+    if not isinstance(upto, int) or not isinstance(omit, list) or not all(isinstance(i, int) for i in omit) \
+            or not all(isinstance(body.get(k, False), bool) for k in ("live", "setup")):
         return 400, {"error": "bad share request"}
     copy = share_copy(args, session, body)
     rev = hashlib.sha256(json.dumps(copy).encode()).hexdigest()
@@ -1707,6 +1720,9 @@ def share(args, session, body):
         return 200, {"rev": rev, "copy": copy}
     if body["rev"] != rev:
         return 409, {"error": "the session changed since the preview; check it again"}
+    if body.get("live"):       # what the stream needs to build later rows the way these were built
+        copy["live"] = {"session": session, "steps": bool(body.get("steps")), "hide_setup": not body.get("setup"),
+                        "omit": sorted(set(omit)), "upto": upto}
     sid = secrets.token_urlsafe(24)
     try:
         fd = os.open(os.path.join(getattr(args, "shares", SHARES), sid + ".json"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -1732,7 +1748,7 @@ def shares_list(folder):
     """Every shared copy, newest first. ponytail: reads each file whole; index them if there are ever hundreds."""
     ids = [n[:-5] for n in os.listdir(folder) if n.endswith(".json")] if folder and os.path.isdir(folder) else []
     found = [(i, share_load(folder, i)) for i in ids]
-    return sorted(({"id": i, "title": c["title"], "saved": c["saved"]} for i, c in found if c), key=lambda x: -x["saved"])
+    return sorted(({"id": i, "title": c["title"], "saved": c["saved"], "live": "live" in c} for i, c in found if c), key=lambda x: -x["saved"])
 
 
 def share_page(copy, nonce):
@@ -1974,16 +1990,69 @@ def handler(args, auth, hosts=None):
             if not self.gate(login=False):
                 return
             copy, nonce = share_load(getattr(args, "shares", SHARES), sid), secrets.token_urlsafe(16)
+            live = bool(copy and copy.pop("live", None))     # the stream's settings stay here; the page only learns it is live
             self.public = ("default-src 'none'; script-src 'nonce-" + nonce + "'; style-src 'unsafe-inline'; img-src data:; "
                            "base-uri 'none'; form-action 'none'; sandbox allow-scripts allow-popups "
-                           "allow-popups-to-escape-sandbox allow-downloads")
+                           "allow-popups-to-escape-sandbox allow-downloads" + ("; connect-src 'self'" if live else ""))
             if not copy:
                 return self.send_data(b"This link is off or never existed.\n", "text/plain; charset=utf-8", 404)
-            self.send_data(share_page(copy, nonce).encode(), "text/html; charset=utf-8")
+            self.send_data(share_page({**copy, "live": live}, nonce).encode(), "text/html; charset=utf-8")
+
+        def shared_events(self, sid, q):
+            """GET /s/<id>/events, no login: a live link's new rows, built with the filters saved with the link, for that
+            one session only. Ends the moment the link is turned off (checked every half second)."""
+            if not self.gate(login=False):
+                return
+            folder = getattr(args, "shares", SHARES)
+            live = (share_load(folder, sid) or {}).get("live")
+            if not live:
+                return self.send_data(b"This link is off or never existed.\n", "text/plain; charset=utf-8", 404)
+            with LIVE_LOCK:
+                full = SHARE_STREAMS[0] >= SHARE_STREAMS_MAX
+                SHARE_STREAMS[0] += not full
+            if full:
+                return self.send_data(b"too many people watching, try again in a minute\n", "text/plain; charset=utf-8", 503)
+            try:
+                try:  # EventSource resends the last event id when it reconnects; the first request names where its page ends
+                    after = int(self.headers.get("Last-Event-ID") or q.get("after", ["0"])[0])
+                except ValueError:
+                    after = 0
+                after = max(after, live["upto"])    # `after` is only a hint: what the copy already holds, left-out rows included, never streams
+                self.connection.settimeout(SHARE_STREAM_TIMEOUT)      # a viewer that stops reading must not hold the slot; the 15 s beat stays under it
+                self.public = "default-src 'none'; sandbox"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Accel-Buffering", "no")
+                self.send_header("Access-Control-Allow-Origin", "*")    # the page's sandbox gives it an origin of "null"; no cookies ride along
+                self.end_headers()
+                body = {"steps": live["steps"], "hide_setup": live["hide_setup"], "omit": live["omit"], "upto": 1 << 62}
+                path, stamp, beat = os.path.join(folder, sid + ".json"), None, time.monotonic()
+                self.wfile.write(b"retry: 2000\n\n")
+                while os.path.exists(path):
+                    if (now := db_stamp(args.db)) != stamp:
+                        stamp = now
+                        rows = share_copy(args, live["session"], body, after)["rows"]   # ponytail: rescans the session per change, fine for thousands of rows; carry the state if it gets slow
+                        if rows:
+                            after = rows[-1]["id"]
+                            self.wfile.write(f"id: {after}\ndata: {json.dumps({'rows': rows})}\n\n".encode())
+                            beat = time.monotonic()
+                    elif time.monotonic() - beat > 15:
+                        self.wfile.write(b": still here\n\n")
+                        beat = time.monotonic()
+                    time.sleep(0.5)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError, OSError):
+                pass
+            finally:
+                with LIVE_LOCK:
+                    SHARE_STREAMS[0] -= 1
 
         def do_GET(self):
             if getattr(args, "shares", SHARES) and self.path.startswith("/s/"):
-                return self.shared(self.path[3:].partition("?")[0])
+                sid, _, query = self.path[3:].partition("?")
+                if sid.endswith("/events"):
+                    return self.shared_events(sid[:-7], parse_qs(query))
+                return self.shared(sid)
             if not self.gate():
                 return
             q = parse_qs(urlparse(self.path).query)
@@ -2546,6 +2615,109 @@ def selftest_share(A):
         assert [x["id"] for x in json.loads(hit("/shares")[2])["shares"]] == [sid]
         assert hit("/unshare", {"session": "s", "id": "../s"})[0] == 404
         assert hit("/unshare", {"session": "s", "id": sid})[0] == 200 and hit("/s/" + sid, headers={})[0] == 404
+        # a live link (session i): same copy, plus a stream of newer rows built with the filters saved at share time
+        global SHARE_STREAMS_MAX
+        pj = post()[1]
+        assert post(live="yes")[0] == 400 and post(setup=1)[0] == 400
+        lid = post(rev=pj["rev"], live=True)[1]["id"]
+        assert [x["live"] for x in json.loads(hit("/shares")[2])["shares"] if x["id"] == lid] == [True]
+        code, h, text = hit("/s/" + lid, headers={})
+        assert code == 200 and '"live": true' in text and "hide_setup" not in text and "\"session\": \"s\"" not in text
+        assert "connect-src 'self'" in " ".join(h.get_all("Content-Security-Policy")) and "allow-same-origin" not in " ".join(h.get_all("Content-Security-Policy"))
+        assert '"live": true' not in hit("/s/" + sid, headers={})[2]
+        for path in ("/s/" + sid + "/events", "/s/" + "a" * 32 + "/events", "/s/" + lid + "/events/", "/s/" + lid + "/events/x"):
+            assert hit(path, headers={})[0] == 404, path                                   # a frozen link has no stream
+        assert hit("/s/" + lid + "/events", {}, {"Content-Type": "application/json"})[0] == 401   # POST still needs the login
+        assert hit("/s/../s/" + lid + "/events", headers={"Remote-User": "me"})[0] == 400
+
+        def stream(path, n=1):
+            """The first n events of a stream (and its headers), no login."""
+            c = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=5)
+            c.request("GET", path)
+            res, got = c.getresponse(), []
+            while len(got) < n and res.status == 200:
+                line = res.fp.readline().decode()
+                if not line:
+                    break
+                if line.startswith("data: "):
+                    got.append(json.loads(line[6:]))
+            return c, res, got
+        c, res, got = stream("/s/" + lid + "/events?after=7")
+        assert res.status == 200 and res.getheader("Access-Control-Allow-Origin") == "*" and "noindex" in res.getheader("X-Robots-Tag")
+        assert [r["id"] for r in got[0]["rows"]] == [9]                                      # what came after the copy ends
+        ins = ("insert into messages (session_id, role, content, tool_calls, tool_name, reasoning, timestamp) "
+               "values (?,?,?,?,?,?,1)")
+        con.executemany(ins, [("s", "user", "[DM from b-bot@x.example (b)]\nPEER-SETUP", None, None, None),
+                              ("s", "user", "[Portcullis] GATE-NOTE", None, None, None),
+                              ("x", "user", "OTHER-SESSION-2", None, None, None),
+                              ("s", "system", "SYSTEM-PROMPT-2", None, None, None),
+                              ("s", "assistant", "", tc, None, "THOUGHT2"), ("s", "tool", "TOOL-OUT2", None, "terminal", None),
+                              ("s", "assistant", "NEWREPLY", None, None, None)])
+        con.commit()
+        got = []
+        while not any("NEWREPLY" in json.dumps(g) for g in got):
+            line = res.fp.readline().decode()
+            assert line, "stream ended early"
+            if line.startswith("data: "):
+                got.append(json.loads(line[6:]))
+        text = json.dumps(got)
+        assert "TOOL-OUT2" in text and "THOUGHT2" in text                                    # steps were included at share time
+        assert not any(x in text for x in ("PEER-SETUP", "GATE-NOTE", "OTHER-SESSION-2", "SYSTEM-PROMPT-2", "x.example"))
+        assert SHARE_STREAMS[0] == 1
+        assert hit("/unshare", {"session": "s", "id": lid})[0] == 200
+        res.fp.read()                                                                        # turning it off ends the open stream
+        assert hit("/s/" + lid + "/events", headers={})[0] == 404
+        c.close()
+        time.sleep(0.2)
+        assert SHARE_STREAMS[0] == 0
+        lid = post(rev=post(steps=False)[1]["rev"], steps=False, live=True, setup=True)[1]["id"]   # no steps, setup kept
+        con.executemany(ins, [("s", "user", "[Portcullis] GATE-NOTE2", None, None, None), ("s", "assistant", "", tc, None, "THOUGHT3"),
+                              ("s", "tool", "TOOL-OUT3", None, "terminal", None), ("s", "assistant", "LASTREPLY", None, None, None)])
+        con.commit()
+        c, res, got = stream("/s/" + lid + "/events?after=9")
+        text = json.dumps(got)
+        assert "GATE-NOTE2" in text and "LASTREPLY" in text and not any(x in text for x in ("TOOL-OUT3", "THOUGHT3"))
+        res.close(); c.close()
+        # the stream never replays the copy: `after` is a hint, floored at the copy's end, so left-out rows stay out (#3848 review B1)
+        lid2 = post(rev=post(omit=[4])[1]["rev"], omit=[4], live=True)[1]["id"]
+        for path, hdrs in (("/s/" + lid2 + "/events?after=0", {}), ("/s/" + lid2 + "/events?after=junk", {}),
+                           ("/s/" + lid2 + "/events", {"Last-Event-ID": "junk"}), ("/s/" + lid2 + "/events?after=3", {})):
+            c = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=5)
+            c.request("GET", path, headers=hdrs)
+            res, ids = c.getresponse(), []
+            while not ids:
+                line = res.fp.readline().decode()
+                assert line, "stream ended early"
+                if line.startswith("data: "):
+                    ids = [r["id"] for r in json.loads(line[6:])["rows"]]
+            assert min(ids) > 8, (path, ids)
+            res.close(); c.close()
+        # a viewer that stops reading doesn't hold a slot: the write deadline frees it, and so does turning the link off (B2)
+        global SHARE_STREAM_TIMEOUT
+        SHARE_STREAM_TIMEOUT = 1
+        mutes = []
+        for _ in range(3):
+            m = socket.socket()
+            m.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+            m.connect(("127.0.0.1", srv.server_address[1]))
+            m.sendall(("GET /s/" + lid2 + "/events?after=0 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").encode())
+            mutes.append(m)
+        time.sleep(0.5)
+        con.executemany(ins, [("s", "user", "BIG" * 400000, None, None, None)] * 30)
+        con.commit()
+        time.sleep(1.5)                                                                      # the big write is now stuck on the mute readers
+        assert hit("/unshare", {"session": "s", "id": lid2})[0] == 200
+        for _ in range(60):
+            if SHARE_STREAMS[0] == 0:
+                break
+            time.sleep(0.2)
+        assert SHARE_STREAMS[0] == 0, SHARE_STREAMS
+        for m in mutes:
+            m.close()
+        SHARE_STREAMS_MAX = 0                                                                # full: a polite no, not a thread
+        assert hit("/s/" + lid + "/events", headers={})[0] == 503
+        SHARE_STREAMS_MAX = 100
+        hit("/unshare", {"session": "s", "id": lid})
         ns.shares = ""                                                                     # off: no route, no endpoint
         assert hit("/s/" + sid, headers={})[0] == 401 and post()[0] == 404 and not boot_cfg(ns, "s")["share"]
     finally:

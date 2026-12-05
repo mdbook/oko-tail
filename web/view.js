@@ -14,8 +14,9 @@
 //   storePrefix  localStorage key prefix (default 'oko.')
 //   readOnly   a hint string: watch only. The composer is disabled with the hint as its placeholder, and every
 //              action (send, stop, steer, commands) reports the hint instead of posting
-//   frozen     {title, agent, saved, rows}: a shared copy (docs/sharing.md). Draws those rows and nothing else: no stream,
-//              no requests, no composer, no panels
+//   frozen     {title, agent, saved, rows, live}: a shared copy (docs/sharing.md). Draws those rows and nothing else: no
+//              composer, no panels, no requests. With live set (a link made with live updates) its one request is the
+//              link's own read-only stream of newer rows
 // Returns {seek(id), destroy()}.
 export function mount(HOST,OPT={}){
 const EMBED=HOST!==document.body;
@@ -1123,18 +1124,19 @@ function openShare(){
   card.replaceChildren(head,tabs,fresh,list);shr.hidden=false;x.focus();
 
   const left=new Set(), setup=setupIds(), upto=after; // one snapshot: what arrives while the dialog is open stays out
-  let steps=true, withSetup=false, snap=null, seq=0;
+  let steps=true, withSetup=false, keep=false, snap=null, seq=0;
   const name=el('input'), opts=el('div','btabs'), note=el('span','dim'), pane=el('div','shr-pane'), foot=el('div','shr-foot');
   const sw=(label,get,set)=>{const b=btn('chip','',()=>{set(!get());b.setAttribute('aria-pressed',String(get()));draw()});b.textContent=label;b.setAttribute('aria-pressed',String(get()));return b};
   const back=btn('tgl','put back',()=>{left.clear();draw()});
-  const make=btn('shr-go','Create link',publish), err=el('span','dim','This is a snapshot: new messages won\'t show up in it. Anyone with the link can read it.');
+  const make=btn('shr-go','Create link',publish), err=el('span','dim');
   name.placeholder='Title';name.maxLength=200;name.setAttribute('aria-label','Title');name.onchange=draw;
-  opts.append(name,el('span','dim','Include'),sw('Tool steps',()=>steps,v=>steps=v),sw('Setup messages',()=>withSetup,v=>withSetup=v),note,back);
+  opts.append(name,el('span','dim','Include'),sw('Tool steps',()=>steps,v=>steps=v),sw('Setup messages',()=>withSetup,v=>withSetup=v),el('span','dim','Updates'),sw('Live',()=>keep,v=>keep=v),note,back);
   foot.append(err,make);fresh.append(opts,pane,foot);
-  const body=()=>({session:cur,title:name.value,steps,omit:[...left,...(withSetup?[]:setup)],upto});
+  const body=()=>({session:cur,title:name.value,steps,omit:[...left,...(withSetup?[]:setup)],upto,live:keep,setup:withSetup});
+  const gist=()=>keep?'New messages show up on the page as they happen, with the same things left out. Anyone with the link can read it.':'This is a snapshot: new messages won\'t show up in it. Anyone with the link can read it.';
   async function draw(){
     const n=++seq, y=pane.shadowRoot?.querySelector('.ob')?.scrollTop||0;
-    note.textContent=left.size?left.size+(left.size>1?' messages':' message')+' left out':'';back.hidden=!left.size;make.disabled=true;
+    err.textContent=gist();err.className='dim';note.textContent=left.size?left.size+(left.size>1?' messages':' message')+' left out':'';back.hidden=!left.size;make.disabled=true;
     let j;try{j=await post('share',body())}catch(e){if(n===seq){err.textContent=e.message;err.className='bad'}return}
     if(n!==seq||shr.hidden)return;
     snap=j;shrView?.destroy();name.value=j.copy.title;
@@ -1146,14 +1148,14 @@ function openShare(){
   }
   async function publish(){
     make.disabled=true;
-    try{const j=await post('share',{...body(),rev:snap.rev});fresh.replaceChildren(done(j.id))}
+    try{const j=await post('share',{...body(),rev:snap.rev});fresh.replaceChildren(done(j.id,keep))}
     catch(e){err.textContent=e.message;err.className='bad';make.disabled=false}
   }
   const copyBtn=(id,cls)=>{const b=btn(cls,'Copy link',async()=>{try{await clip(shareUrl(id));b.textContent='Copied'}catch(_){b.textContent='can\'t copy here'}setTimeout(()=>{b.textContent='Copy link'},1600)});return b};
-  function done(id){
+  function done(id,live){
     const d=el('div','shr-done'), a=el('a',null,shareUrl(id)), row=el('div','shr-row');
     a.href=shareUrl(id);a.target='_blank';a.rel='noopener noreferrer';row.append(a,copyBtn(id,'shr-go'));
-    d.append(el('p',null,'The link is ready.'),row,el('p','dim','It shows the session as it is now and won\'t update. Anyone with it can read it without logging in. Turn it off any time under Shared links.'));return d;
+    d.append(el('p',null,'The link is ready.'),row,el('p','dim',(live?'It shows the session as it is now and keeps up with new messages, which are left out the same way. ':'It shows the session as it is now and won\'t update. ')+'Anyone with it can read it without logging in. Turn it off any time under Shared links.'));return d;
   }
   async function links(){
     list.replaceChildren(el('p','dim','Loading…'));
@@ -1163,7 +1165,7 @@ function openShare(){
         if(!off._sure){off._sure=1;off.textContent='Turn off for good?';return}
         try{await post('unshare',{session:cur,id:s.id});links()}catch(e){off.textContent=e.message}});
       a.href=shareUrl(s.id);a.target='_blank';a.rel='noopener noreferrer';
-      t.append(a,el('p','dim',dayLabel(s.saved)+', '+hhmm(s.saved)));d.append(t,copyBtn(s.id,'ctx-action'),off);return d})
+      t.append(a,el('p','dim',dayLabel(s.saved)+', '+hhmm(s.saved)+(s.live?', live':'')));d.append(t,copyBtn(s.id,'ctx-action'),off);return d})
       :[el('p','dim','No shared links yet.')]));
   }
   show(0);draw();
@@ -1859,11 +1861,20 @@ if(SINGLE)renderQ();
 after=SINGLE?0:-1;   // a single session is small enough to load whole; '*' starts at the last user turn
 if(FZ){ // a shared copy: draw it once, from the top, with every step open; take the live page's furniture away
   append(FZ.rows);turns.forEach(t=>setFold(t,false,false));booting=false;pinned=false;scrollToY(0);showJump();
-  B.classList.add('ready','live','frozen');$('sess').replaceWith(el('span','ftitle',FZ.title||AG));
-  state.textContent='Snapshot from '+new Date(FZ.saved*1000).toLocaleDateString([],{year:'numeric',month:'short',day:'numeric'});
+  B.classList.add('ready','live');$('sess').replaceWith(el('span','ftitle',FZ.title||AG));
+  if(FZ.live)watch();
+  else{B.classList.add('frozen');state.textContent='Snapshot from '+new Date(FZ.saved*1000).toLocaleDateString([],{year:'numeric',month:'short',day:'numeric'})}
   for(const id of ['compose','stats','browse','brw','ctxp','shr','qall','tail','earlier','sesslist'])$(id)?.remove();
   $('mark').removeAttribute('href');$('mark').title='oko\'s tail';
 }else window.EventSource?stream():poll();
+// A live link: the page's own address plus /events streams rows newer than the ones drawn. Nothing is sent to it, it only reads.
+function watch(){
+  const es=ES=new EventSource(new URL(location.pathname.replace(/\/$/,'')+'/events?after='+after,location.href));
+  const say=t=>{state.textContent=t};say('Live');
+  es.onopen=()=>{B.classList.add('live');say('Live')};
+  es.onmessage=e=>{const n=turns.length;append(JSON.parse(e.data).rows);for(const t of turns.slice(n))setFold(t,false,false)};
+  es.onerror=()=>{B.classList.remove('live');say(es.readyState===2?'This link was turned off':'Reconnecting')};
+}
 // embedded, a click anywhere in the view gives it focus, so its keyboard shortcuts follow the pointer
 if(EMBED)B.addEventListener('click',()=>{if(!R.activeElement)B.focus({preventScroll:true})},SIG);
 return {seek,
