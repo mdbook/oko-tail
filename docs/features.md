@@ -40,6 +40,9 @@
   dropped or attached, and slash commands and skills autocomplete.
 - **Scrolling that stays out of your way.** The view follows new steps only while you're at the
   bottom. Scroll up to read and it holds its place, with an "N new steps below" button to jump back.
+- **An image viewer.** Click a picture in the transcript to open it in the page. `←`/`→` step through the
+  message's images, `Esc` or a click outside closes it, and **Open original** opens the file in a tab. It works
+  on shared links too.
 - **Copy buttons** on replies, reasoning, tool calls and code blocks.
 - **Context and usage** (click the usage line, or press `t`): the Context tab shows window occupancy,
   room until auto-compaction, category estimates, expandable context-file details, active messages

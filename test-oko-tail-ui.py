@@ -59,6 +59,16 @@ con.executemany("insert into messages (session_id, role, timestamp, content, too
      None, "vision_analyze"),
     ("assistant", t + 3, "A single pixel.", None, None),
     ("assistant", t + 4, "Here is the couch.\nMEDIA:" + HOST_HOME + "/cache/scratch/river.png\n", None, None)])
+# three distinct pictures in one message, for the image viewer (arrows step through them)
+def png(w, h, rgb):
+    import struct, zlib
+    ch = lambda t, x: struct.pack(">I", len(x)) + t + x + struct.pack(">I", zlib.crc32(t + x))
+    return (b"\x89PNG\r\n\x1a\n" + ch(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+            + ch(b"IDAT", zlib.compress(b"".join(b"\0" + bytes(rgb) * w for _ in range(h)))) + ch(b"IEND", b""))
+PICS = [png(320, 200, (230, 120, 100)), png(200, 320, (90, 190, 170)), png(1800, 1100, (226, 166, 75))]
+con.execute("insert into sessions values ('img2','zulip','Three pictures',0,2)")
+con.execute("insert into messages (session_id, role, timestamp, content) values ('img2','user',?,?)", (t, "\x00json:" + json.dumps(
+    [{"type": "text", "text": "which one?"}] + [{"type": "image_url", "image_url": {"url": "data:image/png;base64," + __import__("base64").b64encode(x).decode()}} for x in PICS])))
 con.commit()
 s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
 here = os.path.dirname(os.path.abspath(__file__))
@@ -167,7 +177,7 @@ try:
         except Exception as e:
             print("ui test skipped (no chromium):", str(e).splitlines()[0]); sys.exit(0)
         pg = b.new_page(viewport={"width": 1200, "height": 800}); errs = []
-        pg.on("pageerror", lambda e: errs.append(str(e)))
+        pg.on("pageerror", lambda e: errs.append("pg: " + str(e.stack or e)))
         ev = peek(pg)
         pg.goto(f"http://127.0.0.1:{port}/"); pg.wait_for_timeout(1500)
         assert ev("$('mark').lastChild.textContent") == "oko-tail"
@@ -496,7 +506,7 @@ try:
                                  "--gateway", gw_url, "--env", os.devnull], stderr=subprocess.DEVNULL, env={**os.environ, "HERMES_HOME": home,
                                  "OKO_TAIL_PEERS": "staging=/staging/,bad=javascript:alert(1)"})
         time.sleep(0.8)
-        pg2 = b.new_page(viewport={"width": 1200, "height": 800}); pg2.on("pageerror", lambda e: errs.append(str(e)))
+        pg2 = b.new_page(viewport={"width": 1200, "height": 800}); pg2.on("pageerror", lambda e: errs.append("pg2: " + str(e.stack or e)))
         e2 = peek(pg2)
         pg2.goto(f"http://127.0.0.1:{port2}/"); pg2.wait_for_timeout(1500)
         assert not e2("document.body.classList.contains('offline')")
@@ -909,13 +919,48 @@ try:
         assert "MEDIA" not in ev("[...document.querySelectorAll('.row.oko:not(.step)')].pop().textContent")
         assert ev("[...document.querySelectorAll('.row.oko:not(.step) .imgs img')].map(i=>[i.getAttribute('src'),i.naturalWidth])") == \
             [["img?id=22&n=0", 1]], ev("[...document.querySelectorAll('.row.oko:not(.step)')].pop().outerHTML")
+        # a picture opens in the in-page viewer: a modal dialog, arrows step through the message's images, Esc / the backdrop
+        # close it and focus goes back to the thumbnail; a one-image message has no arrows
+        pg.goto(f"http://127.0.0.1:{port}/?session=img2"); pg.wait_for_function("document.querySelectorAll('.imgs a').length===3")
+        pg.wait_for_function("[...document.querySelectorAll('.imgs img')].every(i=>i.complete&&i.naturalWidth>1)", timeout=3000)
+        lb = "document.getElementById('lbx')"
+        lbs = lambda: ev(f"[{lb}.open, {lb}.querySelector('.lbx-n').textContent, {lb}.querySelector('img').src, {lb}.querySelector('.lbx-open').href, document.activeElement.className]")
+        pg.click(".imgs a:nth-child(2)"); pg.wait_for_function(lb + ".open")
+        st = lbs()
+        assert st[:2] == [True, "2 / 3"] and st[2] == st[3] == ev("document.querySelectorAll('.imgs a')[1].href") and st[4] == "ctx-action lbx-x", st
+        assert ev(lb + ".querySelector('img').naturalWidth") == 200
+        pg.keyboard.press("ArrowRight"); assert lbs()[1] == "3 / 3" and ev(lb + ".querySelector('img').naturalWidth") == 1800
+        pg.keyboard.press("ArrowRight"); assert lbs()[1] == "1 / 3"                     # wraps
+        pg.keyboard.press("ArrowLeft"); pg.keyboard.press("ArrowLeft"); assert lbs()[1] == "2 / 3"
+        pg.click(".lbx-nav >> nth=1"); assert lbs()[1] == "3 / 3"
+        scroll0 = ev("scrollY"); pg.keyboard.press("j"); pg.keyboard.press("f"); pg.keyboard.press("?")
+        assert ev("document.getElementById('keys').hidden") and ev("scrollY") == scroll0, "the page's shortcuts stay quiet behind it"
+        if os.environ.get("UI_SHOT"):
+            pg.screenshot(path=os.environ["UI_SHOT"].replace(".png", "-viewer.png"), animations="disabled")
+            pg.emulate_media(color_scheme="light")
+            for th in ("default", "frost"):
+                ev(f"document.documentElement.dataset.theme='{th}'"); pg.wait_for_timeout(200)
+                pg.screenshot(path=os.environ["UI_SHOT"].replace(".png", f"-viewer-{th}-light.png"), animations="disabled")
+            ev("document.documentElement.dataset.theme='shelf-dark'"); pg.emulate_media(color_scheme="dark")
+        pg.keyboard.press("Escape"); assert lbs()[0] is False and "imgs" in ev("document.activeElement.parentElement.className"), "Esc closes it and focus returns to the picture"
+        pg.click(".imgs a:nth-child(1)"); pg.wait_for_function(lb + ".open"); pg.mouse.click(4, 4); pg.wait_for_function("!" + lb + ".open")   # the backdrop
+        pg.click(".imgs a:nth-child(1)"); pg.click(".lbx-x"); assert lbs()[0] is False
+        pg.click(".imgs a:nth-child(1)", modifiers=["Control"]); pg.wait_for_timeout(300); assert lbs()[0] is False, "a modified click is left to the browser"
+        pg.set_viewport_size({"width": 390, "height": 844}); pg.click(".imgs a:nth-child(3)"); pg.wait_for_function(lb + ".open")
+        assert ev(f"(r=>r.left>=0&&r.right<=innerWidth&&r.bottom<=innerHeight)({lb}.getBoundingClientRect())")
+        if os.environ.get("UI_SHOT"): pg.screenshot(path=os.environ["UI_SHOT"].replace(".png", "-viewer-mobile.png"), animations="disabled")
+        pg.keyboard.press("Escape"); pg.set_viewport_size({"width": 1200, "height": 800})
+        pg.goto(f"http://127.0.0.1:{port}/?session=img"); pg.wait_for_function("document.querySelectorAll('.row.in .imgs a').length===1")
+        pg.click(".row.in .imgs a"); pg.wait_for_function(lb + ".open")
+        assert ev(f"[{lb}.querySelector('.lbx-n').textContent, {lb}.querySelector('#lbp').hidden, {lb}.querySelector('#lbn').hidden]") == ["", True, True]
+        pg.keyboard.press("ArrowRight"); assert lbs()[1] == ""; pg.keyboard.press("Escape")
         # embedded: another app mounts the same view on its own element, in a shadow root, with its own base URL
         # (the host page lives under /demo/, so a request that ignored `base` would 404) and its own navigation
         host = ('<!doctype html><body style="margin:0"><div id=log>host log</div><div id=v style="height:600px;width:900px"></div>'
                 '<script type=module>import {mount} from "/view.js";const cfg=await (await fetch("/cfg?session=s")).json();'
                 'window.went=[];window.st=[];window.v=mount(document.getElementById("v"),'
                 '{cfg,base:"/",go:(s,id)=>went.push([s,id??null]),onStatus:x=>st.push(x)})</script>')
-        pg3 = b.new_page(viewport={"width": 1200, "height": 800}); pg3.on("pageerror", lambda e: errs.append(str(e)))
+        pg3 = b.new_page(viewport={"width": 1200, "height": 800}); pg3.on("pageerror", lambda e: errs.append("pg3: " + str(e.stack or e)))
         pg3.route("**/demo/host", lambda route: route.fulfill(body=host, content_type="text/html"))
         pg3.goto(f"http://127.0.0.1:{port}/demo/host")
         pg3.wait_for_function("document.getElementById('v').shadowRoot?.querySelectorAll('#log .row').length>3", timeout=5000)
@@ -961,7 +1006,7 @@ try:
         pg.wait_for_function("!document.querySelector('.shr-foot .shr-go').disabled")
         pg.click(".shr-foot .shr-go"); pg.wait_for_selector(".shr-done a"); url = ev("document.querySelector('.shr-done a').href")
         pg4 = b.new_context(viewport={"width": 390, "height": 844}).new_page(); reqs = []
-        pg4.on("pageerror", lambda e: errs.append(str(e))); pg4.on("request", lambda q: q.url.startswith("http") and reqs.append(q.url))
+        pg4.on("pageerror", lambda e: errs.append("pg4: " + str(e.stack or e))); pg4.on("request", lambda q: q.url.startswith("http") and reqs.append(q.url))
         pg4.goto(url); pg4.wait_for_function("document.querySelectorAll('.row').length>3"); pg4.wait_for_timeout(3500)   # past the pollers' first beats
         assert pg4.title() == "My copy" and reqs == [url], reqs
         assert "about zebras" not in pg4.content() and "nas1" not in pg4.content() and "up 3 days" in pg4.content()
@@ -996,6 +1041,20 @@ try:
         pg.goto(f"http://127.0.0.1:{port}/?session=img"); pg.wait_for_function("document.querySelectorAll('.row.in').length>0")
         pg.click("#share"); pg.wait_for_function(pv + "?.querySelectorAll('.imgs img').length===2 && [..." + pv + ".querySelectorAll('.imgs img')].every(i=>i.naturalWidth===1&&i.src.startsWith('data:'))")
         pg.keyboard.press("Escape"); assert ev("document.getElementById('shr').hidden")
+        # a shared copy's pictures open in the viewer too; its "Open original" is a blob (a page can't open a data: URL in a tab)
+        pg.goto(f"http://127.0.0.1:{port}/?session=img2"); pg.wait_for_function("document.querySelectorAll('.row.in').length>0")
+        pg.click("#share"); pg.wait_for_function(pv + "?.querySelectorAll('.imgs img').length===3")
+        pg.wait_for_function("!document.querySelector('.shr-foot .shr-go').disabled"); pg.click(".shr-foot .shr-go"); pg.wait_for_selector(".shr-done a")
+        pg6 = b.new_context(viewport={"width": 1200, "height": 800}).new_page(); pg6.on("pageerror", lambda e: errs.append("shared images: " + str(e)))
+        pg6.goto(ev("document.querySelector('.shr-done a').href")); pg6.wait_for_function("document.querySelectorAll('.imgs a').length===3")
+        pg6.click(".imgs a:nth-child(3)"); pg6.wait_for_function("document.getElementById('lbx').open")
+        st = pg6.evaluate("[document.querySelector('#lbx img').src.startsWith('data:image/png'), document.querySelector('#lbx .lbx-open').href.startsWith('blob:'), document.querySelector('#lbx .lbx-n').textContent, document.querySelector('#lbx img').naturalWidth]")
+        assert st == [True, True, "3 / 3", 1800], st
+        pg6.keyboard.press("ArrowLeft"); assert pg6.evaluate("document.querySelector('#lbx img').naturalWidth") == 200
+        with pg6.context.expect_page() as popup: pg6.click("#lbx .lbx-open")
+        popup.value.wait_for_load_state(); assert popup.value.url.startswith("blob:"), popup.value.url
+        if os.environ.get("UI_SHOT"): pg6.screenshot(path=os.environ["UI_SHOT"].replace(".png", "-viewer-shared.png"), animations="disabled")
+        pg6.keyboard.press("Escape"); assert not pg6.evaluate("document.getElementById('lbx').open")
         assert not errs, errs
         b.close()
 finally:

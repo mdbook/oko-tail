@@ -125,7 +125,13 @@ function skeleton(){
     h('div',{id:'keys',hidden:true},h('div',{class:'card'},h('h2',{text:'Keyboard'}),dl)),
     h('div',{id:'ctxp',hidden:true,role:'dialog','aria-modal':'true','aria-label':'Context and usage'},h('div',{class:'card'})),
     h('div',{id:'shr',hidden:true,role:'dialog','aria-modal':'true','aria-label':'Share this session'},h('div',{class:'card'})),
-    h('div',{id:'brw',hidden:true,role:'dialog','aria-label':'What '+AG+' keeps'},h('div',{class:'card'})));
+    h('div',{id:'brw',hidden:true,role:'dialog','aria-label':'What '+AG+' keeps'},h('div',{class:'card'})),
+    h('dialog',{id:'lbx','aria-label':'Image viewer'},
+      h('div',{class:'lbx-bar'},h('span',{class:'lbx-n','aria-live':'polite'}),
+        h('a',{class:'ctx-action lbx-open',target:'_blank',rel:'noopener noreferrer',text:'Open original'}),
+        btn({class:'ctx-action lbx-x','aria-label':'Close',title:'Close (Esc)',text:'×'})),
+      h('div',{class:'lbx-stage'},btn({class:'lbx-nav',id:'lbp','aria-label':'Previous image',title:'Previous (←)',text:'‹'}),h('img',{alt:''}),
+        btn({class:'lbx-nav',id:'lbn','aria-label':'Next image',title:'Next (→)',text:'›'}))));
   return f;
 }
 const log=$('log'), jump=$('jump'), state=$('state'), more=$('more'), stepsBtn=$('steps');
@@ -375,14 +381,36 @@ function editWell(w,c,p){
 }
 
 // Images in the transcript (a row's `images`, a call's `images`): our own /img?... or an http(s) URL, nothing else.
-// Each opens full size in a new tab; one that won't load (a cache file since cleaned up) just goes away.
+// Each opens in the in-page viewer (a modified click still opens the file in a new tab); one that won't load (a cache
+// file since cleaned up) just goes away.
 function imgs(list){
   const srcs=(list||[]).filter(u=>typeof u==='string'&&(FZ?u.startsWith('data:image/'):/^img\?id=\d+&n=\d+$/.test(u)||safeUrl(u)));
   if(!srcs.length)return null;
   const w=el('div','imgs');
   for(const u of srcs){const a=el('a'), i=el('img');a.href=i.src=FZ||safeUrl(u)?u:BASE+u;a.target='_blank';a.rel='noopener noreferrer';
-    i.alt='image';i.loading='lazy';i.onerror=()=>{a.remove();if(!w.childElementCount)w.remove()};a.append(i);w.append(a)}
+    i.alt='image';i.loading='lazy';i.onerror=()=>{a.remove();if(!w.childElementCount)w.remove()};a.append(i);w.append(a);
+    a.onclick=e=>{if(e.button||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;e.preventDefault();const as=[...w.querySelectorAll('a')];lightbox(as.map(x=>x.href),as.indexOf(a))}}
   return w;
+}
+// The image viewer: a native modal <dialog>, so Esc, the backdrop and focus coming back to the thumbnail are the browser's.
+// Arrows step through the message's images (wrapping). A shared copy's images are data: URLs, which a page can't open in
+// a tab, so its "Open original" hands the tab a blob made from the same bytes.
+function lightbox(list,at){
+  const d=$('lbx'), im=d.querySelector('img'), op=d.querySelector('.lbx-open'), many=list.length>1;
+  let blob=null;
+  const toBlob=u=>{try{const [m,b]=u.split(','),s=atob(b),a=Uint8Array.from(s,c=>c.charCodeAt(0));return URL.createObjectURL(new Blob([a],{type:/^data:([^;,]+)/.exec(m)[1]}))}catch(e){return u}};
+  const show=i=>{
+    at=(i+list.length)%list.length;im.alt='image '+(at+1)+' of '+list.length;im.src=list[at];
+    d.querySelector('.lbx-n').textContent=many?(at+1)+' / '+list.length:'';
+    if(blob)URL.revokeObjectURL(blob);blob=list[at].startsWith('data:')?toBlob(list[at]):null;op.href=blob||list[at];
+  };
+  $('lbp').hidden=$('lbn').hidden=!many;
+  $('lbp').onclick=()=>show(at-1);$('lbn').onclick=()=>show(at+1);
+  d.querySelector('.lbx-x').onclick=()=>d.close();
+  d.onclick=e=>{if(e.target===d||e.target.classList.contains('lbx-stage'))d.close()};   // the backdrop, or the dark around the image
+  d.onkeydown=e=>{e.stopPropagation();if(e.key==='ArrowLeft'&&many)show(at-1);else if(e.key==='ArrowRight'&&many)show(at+1)};   // the page's own shortcuts stay quiet while it is open
+  d.onclose=()=>{if(blob)URL.revokeObjectURL(blob);im.removeAttribute('src')};
+  show(at);d.showModal();d.querySelector('.lbx-x').focus();
 }
 // A tool call opens a well; its result is dropped into the same well when the tool row arrives.
 function callWell(c){

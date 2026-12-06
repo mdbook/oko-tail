@@ -874,3 +874,18 @@ html[data-theme^=shelf],.oroot[data-theme^=shelf]{scrollbar-color:color-mix(in s
 .ob.embed{height:100%;overflow-y:auto;overscroll-behavior:contain;scroll-padding-top:5rem}
 .ob.embed:focus{outline:0}
 [data-theme] .ob.embed{min-height:0}
+/* image viewer (a native modal dialog; the page's other overlays are divs) */
+#lbx{padding:0;border:1px solid var(--rule);border-radius:6px;background:var(--panel);color:var(--ink);max-width:96vw;max-height:96vh;overflow:hidden;font:.88rem var(--sans)}
+#lbx[open]{display:flex;flex-direction:column}
+#lbx::backdrop{background:#0009}
+.lbx-bar{display:flex;align-items:center;gap:.5rem;padding:.5rem .6rem;border-bottom:1px solid var(--rule)}
+.lbx-n{flex:1;color:var(--dim);font-size:.8rem}
+.lbx-open{color:var(--ink);text-decoration:none;display:inline-flex;align-items:center}
+.lbx-stage{position:relative;display:grid;place-items:center;padding:.6rem 3.4rem;min-width:min(20rem,90vw);background:var(--well);overflow:auto}
+.lbx-stage img{display:block;max-width:100%;max-height:calc(96vh - 5rem);object-fit:contain}
+#lbx:not(:has(.lbx-nav:not([hidden]))) .lbx-stage{padding:.6rem}
+.lbx-nav{position:absolute;top:50%;transform:translateY(-50%);width:2.4rem;height:3.2rem;border:1px solid var(--rule2);border-radius:6px;background:color-mix(in srgb,var(--panel) 88%,transparent);color:var(--ink);font:1.5rem/1 var(--sans);cursor:pointer;z-index:1}
+.lbx-nav:first-child{left:.5rem}.lbx-nav:last-child{right:.5rem}
+.lbx-nav:hover,.lbx-x:hover{color:var(--iris)}
+.lbx-nav[hidden]{display:none}
+@media(max-width:700px){.lbx-open,.lbx-x{min-height:44px}.lbx-nav{width:44px;height:52px}.lbx-stage{padding:.6rem 3.2rem}}
