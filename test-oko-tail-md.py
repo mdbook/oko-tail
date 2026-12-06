@@ -84,3 +84,36 @@ console.log('peer envelope selftest ok');
 r = subprocess.run(["node", "-e", peer_test], capture_output=True, text=True, timeout=10)
 assert r.returncode == 0, r.stderr
 print(r.stdout.strip())
+
+# Tool output loses terminal escape codes, real or (in a one-line repr'd dump) written out as text.
+a = js.index("const ANSI="); b = js.index("function text(", a)
+ansi_test = r"""
+const assert=require('node:assert/strict');
+""" + js[a:b] + r"""
+const E='\x1b';
+assert.equal(unansi(E+'[32m12 passed'+E+'[0m in 0.4s\r\n'+E+'[1;33mwarn'+E+'[0m\r\n'),'12 passed in 0.4s\nwarn\n');
+assert.equal(unansi(E+'[2K'+E+'[1Gdone'+E+'[?25h'),'done');                         // erase line, cursor moves
+assert.equal(unansi(E+']0;title'+E+'\\'+'ok '+E+']8;;https://e.com'+E+'\\'+'link'+E+']8;;\x07'),'ok link'); // OSC
+assert.equal(unansi(E+'(B'+E+'[mplain'+E+'7'+E+'M'),'plain');                       // charset, save cursor, two-byte
+// a repr'd dump: one line, its escapes as text
+assert.equal(unansi("b'\\x1b[33mcache stale\\x1b[0m\\r\\nrebuilt 3 layers\\r\\n'"),"b'cache stale\nrebuilt 3 layers\n'");
+assert.equal(unansi('\\u001b[31mred\\u001b[0m and \\033[1mbold\\033[0m'),'red and bold');
+// real newlines mean real output: a script that prints colours keeps its source
+const src='echo -e "\\033[32mOK\\033[0m"\nprintf "a\\nb"';
+assert.equal(unansi(src),src);
+assert.equal(unansi('[32m is just text'),'[32m is just text');
+// a written-out \n alone is not a repr: minified JSON and Windows paths keep their backslashes
+assert.equal(unansi('{"a":"x\\ny"}'),'{"a":"x\\ny"}');
+assert.equal(unansi('C:\\new\\nodejs'),'C:\\new\\nodejs');
+assert.equal(unansi('{"body":"line1\\nline2"}'+E+'[0m'),'{"body":"line1\\nline2"}');  // real ESC still goes
+assert.equal(unansi("'a\\nb'"),"'a\nb'");                                             // quoted repr shape decodes
+// copy/search text: raw, only real escapes dropped, nothing decoded
+assert.equal(noansi('C:\\new\\nodejs'+E+'[32m ok'+E+'[0m\r\n'),'C:\\new\\nodejs ok\n');
+assert.equal(noansi("b'\\x1b[33mx\\r\\n'"),"b'\\x1b[33mx\\r\\n'");
+assert.equal(noansi(null),null);
+assert.equal(unansi(''),'');assert.equal(unansi(null),null);assert.equal(unansi(5),5);
+console.log('ansi strip selftest ok');
+"""
+r = subprocess.run(["node", "-e", ansi_test], capture_output=True, text=True, timeout=10)
+assert r.returncode == 0, r.stderr
+print(r.stdout.strip())

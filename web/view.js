@@ -218,7 +218,7 @@ function cpBtn(get,label,tag){
   };
   return b;
 }
-function cpWrap(node,get,label,tag){const w=el('div','cpw');w.append(node,cpBtn(get,label,tag));return w}
+function cpWrap(node,get,label,tag){const w=el('div','cpw');w.append(cpBtn(get,label,tag),node);return w}
 function cpPres(node){for(const p of node.querySelectorAll('pre.mdpre')){const src=p.textContent;p.append(cpBtn(()=>src,'Copy code'))}return node}
 
 // Long blocks start folded to n lines; the button names what it reveals.
@@ -316,6 +316,21 @@ function md(src,cls){
     root.append(p);
   }
   return root;
+}
+// Terminal escape codes in tool output are noise on a page: drop them (CSI such as colours and cursor moves, OSC
+// such as titles and links, charset picks and the two-byte ones). A one-line repr'd dump ('b\'\\x1b[32mok\\r\\n\'') carries its
+// escapes as text; only that shape (a quoted repr, or one line with an escaped ESC in it) is decoded first. A bare \\n
+// is never enough: minified JSON ({"a":"x\\ny"}) and Windows paths (C:\\new\\nodejs) keep their backslashes, and a
+// script printed with real newlines keeps its source as is.
+const ANSI=/\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[()*+][0-9A-Za-z]|[@-Z\\-_0-9=>])/g;
+const ESC_TEXT=/\\(?:x1b|u001b|033)/, REPR=/^b?'[\s\S]*'$/;
+// copy and search take this one: the raw text, only real escape sequences dropped, nothing decoded
+function noansi(s){return typeof s==='string'?s.replace(ANSI,'').replace(/\r\n/g,'\n'):s}
+function unansi(s){
+  if(typeof s!=='string')return s;
+  if(!s.includes('\n')&&(ESC_TEXT.test(s)||REPR.test(s)))
+    s=s.replace(/\\(?:x1b|u001b|033)/g,'\x1b').replace(/\\r\\n|\\n/g,'\n');
+  return noansi(s);
 }
 function text(cls,s,n){const p=el('pre',cls,s);return fold(p,s,n)}
 function diff(s,n,raw){ // raw: our own -/+ lines, so '---' is a removed line, not a file header
@@ -432,7 +447,7 @@ function callWell(c){
       w.append(c.full?expand(a,c.full,f=>el('pre',null,f)):a);w._copy.push(c.full||c.args)}
   }
   w._imgs=imgs(c.images);if(w._imgs)w.append(w._imgs);   // the image file the call reads
-  w.append(cpBtn(()=>w._copy.join('\n\n'),'Copy the call and its output'));
+  w.prepend(cpBtn(()=>w._copy.join('\n\n'),'Copy the call and its output')); // first, so a phone floats it into the corner
   w._run=el('div','run');w._run.append(wisp(),el('span','shimmer','running'));w.append(w._run);
   return w;
 }
@@ -494,29 +509,32 @@ function result(m,callTs,edit,name){ // edit: the call already shows the change,
     const rest=isObj(r)?{...r}:{};
     const k=PRIMARY.find(k=>typeof r[k]==='string');
     if(got){out.append(got.node);plain=got.plain;for(const u of got.used)delete rest[u]}
-    else if(k){delete rest[k];plain=r[k];
-      out.append(r[k]?(k==='diff'?(edit?el('div','none','applied'):diff(r[k],16)):text(null,r[k],14)):el('div','none','(no output)'))}
+    else if(k){delete rest[k];const v=k==='diff'?r[k]:unansi(r[k]);plain=k==='diff'?v:noansi(r[k]);
+      out.append(v?(k==='diff'?(edit?el('div','none','applied'):diff(v,16)):text(null,v,14)):el('div','none','(no output)'))}
     else if(Array.isArray(r.matches)&&r.matches.every(x=>isObj(x)&&x.path)){
       delete rest.matches;
       const s=r.matches.map(x=>x.path+(x.line!=null?':'+x.line:'')+(x.content!=null?': '+x.content:'')).join('\n');
       plain=s;out.append(s?text(null,s,14):el('div','none','no matches'));
     }
-    if(!empty(r.error)){const e='error: '+(typeof r.error==='string'?r.error:JSON.stringify(r.error));out.append(text('err',e,6));plain+='\n'+e;failed=true}
+    if(!empty(r.error)){const j=typeof r.error==='string'?null:JSON.stringify(r.error);
+      out.append(text('err','error: '+(j??unansi(r.error)),6));plain+='\nerror: '+(j??noansi(r.error));failed=true}
     delete rest.error;
     if('exit_code' in rest){const x=rest.exit_code;delete rest.exit_code;
       if(x!=null){meta.append(el('span',x===0?null:'bad','exit '+x));if(x!==0)failed=true}}
     if('success' in rest){if(rest.success===false){meta.append(el('span','bad','failed'));failed=true}delete rest.success}
     if(callTs!=null&&m.ts-callTs>=0)meta.append(el('span',null,took(m.ts-callTs)));
     if(typeof rest.cwd==='string'){meta.append(el('span',null,rest.cwd));delete rest.cwd}
+    for(const x in rest)rest[x]=unansi(rest[x]);         // stderr and the like
     const left=kv(rest,true);if(left)out.append(left);
     if(!plain)plain=JSON.stringify(r,null,2);
   }else if(r!=null){
     plain=JSON.stringify(r,null,2);out.append(text(null,plain,14));
     if(callTs!=null)meta.append(el('span',null,took(m.ts-callTs)));
   }else{
-    plain=m.content_full||m.content||''; // a clipped output: copy takes the full text, the way the toggle shows it
-    const txt=m.content?text(null,m.content,14):el('div','none','(no output)');
-    out.append(m.content_full?expand(txt,m.content_full,f=>el('pre',null,f)):txt); // full output in place, no second box
+    const c=unansi(m.content), cf=unansi(m.content_full);
+    plain=noansi(m.content_full)||noansi(m.content)||''; // a clipped output: copy takes the full text, the way the toggle shows it
+    const txt=c?text(null,c,14):el('div','none','(no output)');
+    out.append(cf?expand(txt,cf,f=>el('pre',null,f)):txt); // full output in place, no second box
     if(callTs!=null)meta.append(el('span',null,took(m.ts-callTs)));
   }
   const iw=imgs(m.images);if(iw)out.append(iw);           // what a vision/screenshot tool actually looked at
@@ -703,7 +721,7 @@ function build(m,frag){
     // the full text carries the same prefix (the server clips at the tail), so drop it there too
     const full=m.content_full?m.content_full.slice(cut):null;
     const msg=fold(md(body),body,12), xw=full?expand(msg,full,f=>cpPres(md(f))):msg;
-    bd.append(cpPres(xw),cpBtn(()=>px?(m.content_full||m.content):(full||body),'Copy message'));
+    bd.prepend(cpBtn(()=>px?(m.content_full||m.content):(full||body),'Copy message'));bd.append(cpPres(xw));
     const iw=imgs(m.images);if(iw)bd.append(iw);            // images sent in (the page, Zulip, any platform)
     if(cls==='in'&&SINGLE&&!FZ){const e=el('button','tgl edit','edit');e.type='button';e.title='Put this message back in the box to change and send again';
       e.onclick=()=>editInto(body);bd.append(e)}

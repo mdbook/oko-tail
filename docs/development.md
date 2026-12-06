@@ -14,6 +14,7 @@ python3 test-oko-tail-ui.py        # drives the real page in headless Chromium (
 python3 contrib/hermes-plugin/test-plugin.py   # the progress plugin, against a real unix socket (no hermes needed)
 python3 contrib/hermes-plugin/test-context-steward.py   # the context plugin (no hermes needed)
 UI_SHOT=shot.png python3 test-oko-tail-ui.py   # the same, saving a screenshot
+python -m pytest test_mobile.py --shots DIR   # phone and desktop layout checks, saving a screenshot per viewport in DIR
 python3 docs/shots.py              # regenerates the README screenshots from a demo session
 python3 docs/shots.py --gif        # re-records docs/demo.gif (also needs ffmpeg)
 ```
