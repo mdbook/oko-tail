@@ -50,7 +50,8 @@ The check runs with the service's user, mounts and environment. If the service c
 use `docker compose run --rm oko-tail --check` to diagnose it.
 Read the output, not just the exit code: missing gateway credentials are warnings, not failures.
 Stop with `docker compose down`. The container keeps no transcript state: messages live in hermes'
-database, and queued messages and drafts live in your browser.
+database, and queued messages and drafts live in your browser. The one thing it saves is
+[shared links](sharing.md), in the `oko-tail-state` volume.
 
 For remote access, keep the loopback default and follow [Security](security.md).
 For basic auth, mount a password file or Docker secret and point `OKO_TAIL_PASSWORD_FILE` at it;

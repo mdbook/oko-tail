@@ -17,3 +17,7 @@ services:
         read_only: true
         bind:
           create_host_path: false
+      - oko-tail-state:/state/oko-tail # shared copies (docs/sharing.md); kept across updates
+
+volumes:
+  oko-tail-state:

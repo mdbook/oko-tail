@@ -28,7 +28,7 @@ Endpoints: / (page), /app.css, /app.js, /view.js, /cfg?session=ID, /rows?after=N
            /browse (memory, profile, staged writes, skills, cron: read off $HERMES_HOME), /skill?name=X (one SKILL.md),
            POST /say {session,message} -> 202, turn streams in the background (payload.live),
            POST /stop {session}, POST /steer {session,message} (only turns sent from this page: we hold their run_id),
-           /shares, POST /share, POST /unshare (shared copies, off without OKO_TAIL_SHARES), /s/ID (one copy, no login),
+           /shares, POST /share, POST /unshare (shared copies; OKO_TAIL_SHARES=off turns them off), /s/ID (one copy, no login),
            POST /cmd {session,name,args} (any command via the socket; REST fallback: title|status|model|fork|retry|stop|steer|skill).
 """
 import argparse
@@ -66,9 +66,22 @@ SOCK = os.path.expanduser(os.environ.get("OKO_TAIL_SOCKET", ""))  # command sock
 PROGRESS = os.path.expanduser(os.environ.get("OKO_TAIL_PROGRESS_SOCKET", ""))
 PROGRESS_NAME = "oko-tail-progress.sock"
 GATEWAY = os.environ.get("HERMES_GATEWAY") or "http://127.0.0.1:8642"  # hermes gateway session API (loopback)
+OFF = ("0", "off", "false", "no")
 # OKO_TAIL_APPROVE_BAR: on by default; 0/off/false/no never builds the approve/deny bar above the message box.
-APPROVE_BAR = os.environ.get("OKO_TAIL_APPROVE_BAR", "on").strip().lower() not in ("0", "off", "false", "no")
-SHARES = os.path.expanduser(os.environ.get("OKO_TAIL_SHARES", ""))  # writable folder for shared copies; unset = no sharing
+APPROVE_BAR = os.environ.get("OKO_TAIL_APPROVE_BAR", "on").strip().lower() not in OFF
+
+
+def shares_dir(environ=os.environ):
+    """Where shared copies go: $OKO_TAIL_SHARES, else $XDG_STATE_HOME/oko-tail/shares (made on first share);
+    "" (sharing off) for OKO_TAIL_SHARES=off/0/false/no. No link exists until someone clicks share."""
+    v = environ.get("OKO_TAIL_SHARES", "").strip()
+    if v.lower() in OFF:
+        return ""
+    state = environ.get("XDG_STATE_HOME") or "~/.local/state"
+    return os.path.expanduser(v or os.path.join(state, "oko-tail", "shares"))
+
+
+SHARES = shares_dir()
 AGENT = os.environ.get("OKO_TAIL_AGENT") or "hermes"  # what the page calls the agent
 # OKO_TAIL_BRAND: an image file (svg/png/jpeg/webp/gif) shown in the header as your agent's brand mark. Unset: none.
 BRAND = os.path.expanduser(os.environ.get("OKO_TAIL_BRAND", ""))
@@ -733,6 +746,7 @@ def check(args):
     secret_configured = bool(os.environ.get("OKO_TAIL_PROXY_SECRET_FILE"))
     secret_inert = secret_configured and auth is not None and not auth["header"]
     brand_ok = not BRAND or bool(brand_type() and os.path.isfile(BRAND))
+    share_ok = not SHARES or shares_writable(SHARES)
     rows = [
         ("ok" if ok else "FAIL", "db", args.db, src(args.db, DB, "OKO_TAIL_DB", "HERMES_HOME"), note),
         ("ok" if key else "warn", "api key", "set" if key else "missing", keysrc,
@@ -748,9 +762,10 @@ def check(args):
          "" if prog else "absent: a turn started elsewhere shows the database's phase, not live thinking/writing"),
         ("ok", "agent", AGENT, env("OKO_TAIL_AGENT"), ""),
         ("ok", "approve", "on" if APPROVE_BAR else "off", env("OKO_TAIL_APPROVE_BAR"), ""),
-        ("ok" if not SHARES or os.access(SHARES, os.W_OK | os.X_OK) else "FAIL", "share", SHARES or "off", env("OKO_TAIL_SHARES"),
-         "" if not SHARES else "anyone with a link can read that copy" if os.access(SHARES, os.W_OK | os.X_OK)
-         else "not a writable folder: links can't be saved"),
+        ("ok" if share_ok else "FAIL" if os.environ.get("OKO_TAIL_SHARES") else "warn", "share", SHARES or "off", env("OKO_TAIL_SHARES", "XDG_STATE_HOME"),
+         "" if not SHARES else "not a writable folder: links can't be saved" if not share_ok
+         else "no links yet; made on the first share" if not os.path.isdir(SHARES)
+         else "anyone with a link can read that copy"),
         ("ok" if not HOST_HOME or os.path.isdir(HOST_HOME) else "warn", "host home", HOST_HOME or "-",
          env("OKO_TAIL_HOST_HOME"),
          "" if not HOST_HOME else
@@ -1601,7 +1616,7 @@ def socket_cmd(text, home=HOME):
     return (502, {**out, "error": err}) if err else (200, out)
 
 
-# Shared copies (docs/sharing.md): one JSON file per link in OKO_TAIL_SHARES, written once and served at /s/<id> without
+# Shared copies (docs/sharing.md): one JSON file per link in SHARES, written once and served at /s/<id> without
 # a login. The page is self-contained and its CSP forbids every request, so it can't reach the live session.
 SHARE_ID = re.compile(r"[A-Za-z0-9_-]{32}")
 SHARE_STREAM_TIMEOUT = 20     # a live stream's write deadline (s); a viewer that stops reading is cut off, which frees its slot
@@ -1725,12 +1740,22 @@ def share(args, session, body):
                         "omit": sorted(set(omit)), "upto": upto}
     sid = secrets.token_urlsafe(24)
     try:
-        fd = os.open(os.path.join(getattr(args, "shares", SHARES), sid + ".json"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        folder = getattr(args, "shares", SHARES)
+        os.makedirs(folder, 0o700, exist_ok=True)     # the default folder doesn't exist until the first link
+        fd = os.open(os.path.join(folder, sid + ".json"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(copy, f)
     except OSError as e:
         return 500, {"error": f"couldn't save the copy: {e.strerror}"}
     return 200, {"id": sid}
+
+
+def shares_writable(folder):
+    """Can a link be saved in `folder`? It, or the nearest folder above it that exists (the first share makes the rest)."""
+    p = os.path.abspath(folder)
+    while not os.path.exists(p) and os.path.dirname(p) != p:
+        p = os.path.dirname(p)
+    return os.path.isdir(p) and os.access(p, os.W_OK | os.X_OK)
 
 
 def share_load(folder, sid):
@@ -1899,7 +1924,7 @@ def handle_post(args, path, origin, host, raw, root=SKILLS):
     if path in ("/share", "/unshare"):
         folder = getattr(args, "shares", SHARES)
         if not folder:
-            return 404, {"error": "sharing is off (OKO_TAIL_SHARES)"}
+            return 404, {"error": "sharing is off (OKO_TAIL_SHARES=off)"}
         if path == "/share":
             return share(args, sess, body)
         try:
@@ -2531,11 +2556,16 @@ def selftest_share(A):
     """Sharing over real HTTP: the copy is filtered and frozen, only /s/<id> skips the login, revoking works."""
     import tempfile
     d = tempfile.mkdtemp()
-    db, folder = os.path.join(d, "s.db"), os.path.join(d, "shares")
-    os.mkdir(folder)
+    db, folder = os.path.join(d, "s.db"), os.path.join(d, "state", "oko-tail", "shares")     # made by the first link
+    # where copies go: the state dir by default, OKO_TAIL_SHARES overrides, "off" turns sharing off
+    assert shares_dir({"XDG_STATE_HOME": os.path.join(d, "state")}) == folder
+    assert shares_dir({}) == os.path.expanduser("~/.local/state/oko-tail/shares")
+    assert shares_dir({"OKO_TAIL_SHARES": folder + "2", "XDG_STATE_HOME": "/nowhere"}) == folder + "2"
+    assert all(shares_dir({"OKO_TAIL_SHARES": v}) == "" for v in ("off", "OFF", " 0 ", "false", "no"))
     png = b"\x89PNG\r\n\x1a\n" + b"0" * 8
     with open(os.path.join(d, "p.png"), "wb") as f:
         f.write(png)
+    assert shares_writable(folder) and not shares_writable(os.path.join(d, "p.png", "x"))
     con = sqlite3.connect(db)
     con.execute("create table messages (id integer primary key, session_id, role, timestamp, content, tool_calls, tool_name, "
                 "reasoning, active default 1, _compressed_summary default 0, display_kind, api_content)")
@@ -2570,7 +2600,7 @@ def selftest_share(A):
         assert code == 200 and [r["id"] for r in j["copy"]["rows"]] == [2, 3, 4, 5, 6, 7], j
         assert not any(x in text for x in ("SYSTEM-PROMPT", "SUMMARY-PROMPT", "OTHER-SESSION", "LATER", "x.example"))
         assert j["copy"]["rows"][1]["images"] == ["data:image/png;base64," + base64.b64encode(png).decode()]
-        assert j["copy"]["rows"][2]["tool_calls"][0]["images"] == [] and not os.listdir(folder)    # a preview saves nothing
+        assert j["copy"]["rows"][2]["tool_calls"][0]["images"] == [] and not os.path.exists(folder)    # a preview saves nothing
         assert [r["id"] for r in post(omit=[4])[1]["copy"]["rows"]] == [2, 3, 6, 7]        # a left-out step takes its result along
         bare = post(steps=False, omit=[2])
         assert [r["id"] for r in bare[1]["copy"]["rows"]] == [3, 6, 7] and not any(x in bare[2] for x in ("TOOL-OUT", "THOUGHT"))
@@ -2594,6 +2624,7 @@ def selftest_share(A):
         assert post(omit=[2], rev=j["rev"])[0] == 409 and post(omit="x")[0] == 400 and post(upto=None)[0] == 400
         sid = post(rev=j["rev"])[1]["id"]
         assert SHARE_ID.fullmatch(sid) and os.stat(os.path.join(folder, sid + ".json")).st_mode & 0o777 == 0o600
+        assert os.stat(folder).st_mode & 0o777 == 0o700
         con.execute("update messages set content='EDITED' where id=6")
         con.commit()
         code, h, text = hit("/s/" + sid, headers={})

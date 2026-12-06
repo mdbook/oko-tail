@@ -8,19 +8,22 @@ By default a copy is a snapshot. Messages sent after you make it never show up i
 deleting the session doesn't change it. Choose **Live** and the page also keeps up with the session: new
 messages appear as they happen (see [Live links](#live-links)).
 
-## Turn it on
+## Where copies are kept
 
-Sharing is off until you give it a folder to save copies in. The user running oko's tail must be able
-to write there:
+Sharing works with no setup. Having the button makes no link: a link exists only once someone clicks
+share and creates one. Copies are saved in `$XDG_STATE_HOME/oko-tail/shares`
+(`~/.local/state/oko-tail/shares` when `XDG_STATE_HOME` is unset). oko's tail creates that folder, mode
+700, the first time someone makes a link.
 
-```bash
-mkdir -m 700 ~/oko-tail-shares
-export OKO_TAIL_SHARES=~/oko-tail-shares
-python3 oko-tail.py --check      # the "share" line should say ok
-```
+- **Somewhere else:** set `OKO_TAIL_SHARES` to a folder the user running oko's tail can write to.
+- **Off:** set `OKO_TAIL_SHARES=off` (`0`, `false` and `no` work too). The share button and the `/s/`
+  links are gone; copies already saved stay on disk until you delete them.
 
-With Docker, mount a writable folder next to the read-only one and set `OKO_TAIL_SHARES` to its path in
-the container.
+`python3 oko-tail.py --check` shows the folder on its "share" line, or `off`.
+
+With Docker, the image keeps copies in `/state/oko-tail/shares` and declares `/state/oko-tail` as a
+volume. The supplied [compose.yaml](../compose.yaml) names that volume `oko-tail-state`, so links survive
+`docker compose pull` and `up -d`.
 
 If oko's tail does its own login (basic auth) or has none, that's all. If your reverse proxy does the
 login, it also has to let the links through; see below.
