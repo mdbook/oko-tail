@@ -164,3 +164,94 @@ def test_layout(site, request, width, height):
                 assert not overlaps(jump, x), ("jump pill overlaps", sel, jump, x)
         assert not errs, errs
         b.close()
+
+
+@pytest.mark.parametrize("width,height", [(390, 844), (1440, 900)])
+def test_login_expired(site, request, width, height):
+    """A login proxy whose session lapsed answers Stop with a bare 401: one banner with Reload, not "HTTP 401"."""
+    from playwright.sync_api import sync_playwright
+    shots = request.config.getoption("--shots")
+    with sync_playwright() as p:
+        b = p.chromium.launch()
+        pg = b.new_page(viewport={"width": width, "height": height})
+        errs = []; pg.on("pageerror", lambda e: errs.append(str(e)))
+
+        def inject(route):
+            body = route.fetch().text()
+            route.fulfill(body=body.replace("\nreturn {seek,", "\nglobalThis.__oko=c=>eval(c);\nreturn {seek,"),
+                          content_type="text/javascript")
+        pg.route("**/view.js", inject)
+        for path in ("**/stop", "**/cmd"):   # the proxy in front: 401, empty body, whatever was asked
+            pg.route(path, lambda route: route.fulfill(status=401, body=""))
+        pg.goto(site); pg.wait_for_selector(".term .out"); pg.wait_for_timeout(600)
+        ev = lambda js: pg.evaluate("c=>__oko(c)", js)
+        ev("handle({rows:[],gateway:true,waiting:true,phase:'tool:terminal',since_ts:Date.now()/1000-75,since:'12:00',"
+           "live:{run_id:'r',status:'running',started:Date.now()/1000-75,stage:'tool',tool:'terminal',stage_ts:Date.now()/1000-75,"
+           "text:'',tools:1}})")
+        assert pg.is_hidden("#gone")
+        ev("tryStop()"); pg.wait_for_selector("#gone", state="visible"); pg.wait_for_timeout(400)
+        assert pg.inner_text("#gone .qk") == "Your login expired. Reload to sign in again."
+        assert pg.is_visible("#reload") and "401" not in pg.inner_text("#cnotes")
+        assert pg.evaluate("document.documentElement.scrollWidth") <= width, "horizontal overflow"
+        gone, box_ = box(pg, "#gone")[0], box(pg, "#compose .box")[0]
+        assert gone["b"] <= box_["t"] + 0.5 and gone["r"] <= width, (gone, box_)
+        if shots:
+            os.makedirs(shots, exist_ok=True)
+            ev("scrollToY(SC.scrollHeight)"); pg.wait_for_timeout(300)
+            pg.screenshot(path=os.path.join(shots, f"{width}x{height}-login-expired.png"), animations="disabled")
+        assert not errs, errs
+        b.close()
+
+
+@pytest.fixture(scope="module")
+def login_elsewhere():
+    """A sign-in page on another origin that sends no CORS headers, as an SSO login usually is."""
+    class Login(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def do_GET(self):
+            b = b"<!doctype html><title>Sign in</title><form>sign in</form>"
+            self.send_response(200); self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Login)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{srv.server_address[1]}/login"
+    srv.shutdown()
+
+
+@pytest.mark.parametrize("width,height", [(390, 844), (1440, 900)])
+@pytest.mark.parametrize("session", ["*", SID])
+def test_login_redirect_elsewhere(site, login_elsewhere, request, session, width, height):
+    """The login lapses and redirects the stream and every read to its own origin (no CORS): the banner shows,
+    in the all-sessions view too, without the composer appearing there."""
+    from playwright.sync_api import sync_playwright
+    shots = request.config.getoption("--shots")
+    with sync_playwright() as p:
+        b = p.chromium.launch()
+        pg = b.new_page(viewport={"width": width, "height": height})
+        errs = []; pg.on("pageerror", lambda e: errs.append(str(e)))
+        hits = []
+
+        def away(route):   # a real 302 to the other origin; the browser follows it (or not) itself
+            hits.append(route.request.url)
+            route.fulfill(status=302, headers={"Location": login_elsewhere}, body="")
+        for path in ("**/events?*", "**/rows?*", "**/queue?*"):
+            pg.route(path, away)
+        # the page itself still loads (cached, or the proxy lets static files through); its stream and reads don't
+        pg.goto(site.replace(SID, session))
+        pg.wait_for_selector("#gone", state="visible", timeout=15000); pg.wait_for_timeout(400)
+        assert hits, "no request reached the redirect"
+        assert pg.inner_text("#gone .qk") == "Your login expired. Reload to sign in again."
+        assert pg.is_visible("#reload"), "Reload button hidden"
+        g = box(pg, "#gone")[0]
+        assert 0 <= g["l"] and g["r"] <= width and g["b"] <= height and g["t"] >= 0, g
+        assert pg.evaluate("document.documentElement.scrollWidth") <= width, "horizontal overflow"
+        if session == "*":
+            assert pg.is_hidden("#compose"), "the composer showed up for every session"
+        else:
+            assert g["b"] <= box(pg, "#compose .box")[0]["t"] + 0.5
+        if shots:
+            os.makedirs(shots, exist_ok=True)
+            name = "all-sessions" if session == "*" else "session"
+            pg.screenshot(path=os.path.join(shots, f"{width}x{height}-login-expired-{name}.png"), animations="disabled")
+        assert not errs, errs
+        b.close()

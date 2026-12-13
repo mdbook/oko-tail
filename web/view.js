@@ -25,10 +25,12 @@ const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className
 const FZ=OPT.frozen;                          // a shared copy: every request the view could make ends here
 const CFG=FZ?{session:'copy',agent:FZ.agent,sessions:[],approve_bar:false}:OPT.cfg||JSON.parse(document.getElementById('cfg').textContent); // {session, main, agent, ms, sessions:[{id,source,title,last}], peers, owner, brand}
 const AG=CFG.agent||'hermes';                // what this install calls its agent
+const GONE='Your login expired. Reload to sign in again.';
 const cur=CFG.session;                       // the session this view watches ('*' = every session)
 const SINGLE=cur!=='*';
 const BASE=OPT.base||'', SP=OPT.storePrefix||'oko.';
-const F=(p,init)=>FZ?Promise.reject(Error('read-only copy')):(OPT.fetch||fetch)(BASE+(p[0]==='/'?p.slice(1):p),init);
+const F=(p,init)=>{if(FZ)return Promise.reject(Error('read-only copy'));const u=BASE+(p[0]==='/'?p.slice(1):p),go=OPT.fetch||fetch; // a login's refusal raises one banner
+  return go(u,{...init,redirect:'manual'}).then(r=>r.type!=='opaqueredirect'?r:go(u,init).catch(()=>r)).then(r=>loginGone(r,u))}; // follow a redirect only where it can be read: a sign-in elsewhere without CORS would reject as a bare TypeError
 const qs=u=>SINGLE?u+(u.includes('?')?'&':'?')+'session='+encodeURIComponent(cur):u;
 const sessHref=id=>OPT.href?OPT.href(id):EMBED?'#':'?session='+encodeURIComponent(id);
 // everything mount() starts, so destroy() can stop it
@@ -122,6 +124,8 @@ function skeleton(){
           btn({id:'force',hidden:true,title:'Interrupt '+AG+'\'s current turn now, whichever way it can be reached (Ctrl+Esc Esc)',text:'Interrupt'}),
           h('button',{id:'send',type:'submit',title:'Send (Enter). Shift+Enter for a new line',text:'Send'}))),
       h('div',{id:'cnotes','aria-live':'polite'})),
+    // outside the composer: '*' has none, and a lapsed login matters there too
+    h('div',{id:'gone',class:'qi failed',hidden:true,role:'alert'},h('span',{class:'qk',text:GONE}),btn({id:'reload',class:'qb',text:'Reload'})),
     h('div',{id:'keys',hidden:true},h('div',{class:'card'},h('h2',{text:'Keyboard'}),dl)),
     h('div',{id:'ctxp',hidden:true,role:'dialog','aria-modal':'true','aria-label':'Context and usage'},h('div',{class:'card'})),
     h('div',{id:'shr',hidden:true,role:'dialog','aria-modal':'true','aria-label':'Share this session'},h('div',{class:'card'})),
@@ -1309,7 +1313,7 @@ function handle(j){
   if(stick)toBottom();
   tick();
 }
-function lost(){if(dead)return;B.classList.remove('live','busy','compacting');B.dataset.phase='';state.textContent=ok?'connection lost, retrying':'connecting';conn=false;tab()}
+function lost(){if(dead)return;B.classList.remove('live','busy','compacting');B.dataset.phase='';state.textContent=gone?'login expired':ok?'connection lost, retrying':'connecting';conn=false;tab()}
 async function poll(){ // fallback when EventSource is unavailable
   let more=false;
   try{const j=await (await F(qs('rows?after='+after))).json();if(dead)return;handle(j);more=j.rows.length>=200}catch(e){lost()}
@@ -1319,12 +1323,15 @@ function stream(){
   // EventSource reconnects by itself and resends Last-Event-ID, so the server resumes from the last row id
   const es=ES=new EventSource(BASE+qs('events?after='+after));
   es.onmessage=e=>handle(JSON.parse(e.data));
-  es.onerror=lost;
+  // a stream refused outright (a login's 401 or redirect) closes for good: one plain request tells whether it was the login
+  es.onerror=()=>{lost();if(es.readyState===2)F(qs('rows?after='+after)).catch(()=>{})};
 }
 
 // ---- compose: Enter sends, Shift+Enter breaks the line, "/" opens commands
 const compose=$('compose'), msgBox=$('msg'), sendBtn=$('send'), cnotes=$('cnotes'), slash=$('slash');
-function cnote(t,err){cnotes.textContent=t;cnotes.className=err?'err':''}
+let gone=false;                               // the login in front of the page stopped taking it (loginGone)
+$('reload').onclick=()=>location.reload();
+function cnote(t,err){if(err&&gone)return;cnotes.textContent=t;cnotes.className=err?'err':''} // the login banner says why
 function syncSend(){qLabel()} // the box never locks: what can't go now waits in the queue (offline dims Send via CSS)
 if(SINGLE&&!FZ){compose.hidden=false;B.classList.add('composing')} // a turn needs a concrete session, not '*'
 const RO=OPT.readOnly||'';
@@ -1340,6 +1347,16 @@ async function post(path,body){
   const j=await r.json().catch(()=>({}));
   if(!r.ok)throw Object.assign(new Error(j.error||('HTTP '+r.status)),{status:r.status,code:j.code});
   return j;
+}
+// A login in front of the tail (any proxy, or the tail's own) that no longer takes this page's session answers with a
+// 401/403 that isn't the tail's JSON error, or redirects elsewhere to sign in. Retrying can't help; a reload can.
+function loginGone(r,u){
+  let away=r.type==='opaqueredirect';
+  if(r.redirected&&r.url)try{away=new URL(r.url).origin!==new URL(u,location.href).origin}catch(e){}
+  const json=/json/i.test((r.headers&&r.headers.get('content-type'))||'');
+  if(!away&&!((r.status===401||r.status===403)&&!json))return r;
+  if(!gone){gone=true;$('gone').hidden=false;B.classList.add('gone');state.textContent='login expired';cnote('')}
+  throw Object.assign(new Error(GONE),{status:r.status,expired:true});
 }
 let askedNotify=store.get('asked-notify','');
 function maybeAskNotify(){ // once, on a send (a user gesture), so a finished turn can reach you in another tab

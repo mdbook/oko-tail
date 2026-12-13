@@ -691,6 +691,11 @@ main{position:relative;z-index:1}
 [data-theme=frost] :is(.qi,#appr){background:var(--glass);border-color:var(--glass-bd);border-radius:12px;
  box-shadow:0 14px 34px -20px var(--glass-sh),0 1px 0 0 var(--glass-hi) inset;-webkit-backdrop-filter:blur(16px) saturate(1.15);backdrop-filter:blur(16px) saturate(1.15)}
 #appr{display:flex;gap:.6rem}#appr[hidden]{display:none}#appr .qk{flex:1 1 auto;color:var(--dim)}#appr .qb{border:1px solid var(--rule2);color:var(--dim)}#appr .qb:first-of-type{color:var(--ink)}
+#gone{position:fixed;left:1rem;right:1rem;bottom:1.2rem;z-index:8;max-width:var(--colw);margin:0 auto;transform:translateX(calc((var(--gut) + 1rem) / 2));gap:.6rem;padding:.3rem .3rem .3rem .7rem}#gone[hidden]{display:none}
+.ob.composing #gone{bottom:calc(var(--compose-h,6rem) + .4rem)}.ob.gone:not(.composing) main{padding-bottom:5rem}.ob.gone:not(.composing) #jump{bottom:4.5rem}
+#gone .qk{flex:1 1 auto;font:500 .84rem var(--sans);text-transform:none;letter-spacing:0}#gone .qb{border:1px solid var(--rule2);color:var(--ink)}
+[data-theme=frost] #gone{border-color:color-mix(in srgb,var(--bad) 55%,var(--glass-bd))}
+@media(max-width:700px){#gone{left:.5rem;right:.5rem;transform:none;max-width:none;padding:.6rem .6rem .5rem}.ob.gone:not(.composing) main{padding-bottom:7.5rem}.ob.gone:not(.composing) #jump{bottom:7rem}#gone .qk{flex-basis:100%}#gone .qb{flex:1}}
 @media(max-width:700px){#queue,#appr{transform:none;max-width:none}#appr{padding:.6rem .6rem .5rem}#appr .qk{flex-basis:100%;color:var(--dim)}#appr .qb{flex:1}}
 
 /* ---- shelf: a paperback under a reading lamp. Tan laid paper (faint chain lines, edges a shade darker), brown
