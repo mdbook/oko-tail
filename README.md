@@ -96,7 +96,11 @@ the container read hermes' private files as the same user. The API key is read f
 existing `.env` on each call; it is never sent to the browser.
 
 Everything else is optional: a custom database location, gateway URL, display name, default
-session, or remote login. See the [configuration reference](docs/configuration.md) and
+session, or remote login. Set `OKO_TAIL_APP_URL=https://hermes.example.com/` to add an optional
+**Open in Hermes** header button, opening the public web app in a new tab. Only HTTP(S) URLs
+without a username or password are accepted. Unset means no button; invalid values warn in
+`--check` and at startup, hide the button, and do not prevent startup. Never include tokens or
+session keys in this public address. See the [configuration reference](docs/configuration.md) and
 [service and container guide](docs/running.md) for those settings, updates and image tag policy.
 
 ## Python instead of Docker

@@ -85,6 +85,24 @@ SHARES = shares_dir()
 AGENT = os.environ.get("OKO_TAIL_AGENT") or "hermes"  # what the page calls the agent
 # OKO_TAIL_BRAND: an image file (svg/png/jpeg/webp/gif) shown in the header as your agent's brand mark. Unset: none.
 BRAND = os.path.expanduser(os.environ.get("OKO_TAIL_BRAND", ""))
+
+
+def parse_app_url(value):
+    """Optional public Hermes app link. Invalid config is inert, never a startup error."""
+    if not value:
+        return "", ""
+    try:
+        u = urlparse(value)
+        if (u.scheme in ("http", "https") and u.hostname and (u.port is None or u.port >= 0)
+                and u.username is None and u.password is None
+                and not re.search(r"[\s\x00-\x1f\x7f\\]", value)):
+            return value, ""
+    except ValueError:
+        pass
+    return "", "OKO_TAIL_APP_URL: needs an http(s) URL with a host and no username or password; button hidden"
+
+
+APP_URL, APP_URL_ERROR = parse_app_url(os.environ.get("OKO_TAIL_APP_URL", ""))
 # The default session: wherever the gateway routes this key (e.g. your own DM), else MAIN, else the newest.
 MAIN_KEY = os.environ.get("OKO_TAIL_MAIN_ROUTE", "")
 MAIN = os.environ.get("OKO_TAIL_MAIN_SESSION", "")
@@ -773,6 +791,8 @@ def check(args):
          "not a directory: no remap, so a host-path image stays unserved"),
         ("ok" if brand_ok else "warn", "brand", BRAND or "-", env("OKO_TAIL_BRAND"),
          "" if brand_ok else "not shown: needs an existing .svg/.png/.jpg/.webp/.gif file"),
+        ("warn" if APP_URL_ERROR else "ok", "app url", APP_URL or "-", env("OKO_TAIL_APP_URL"),
+         APP_URL_ERROR or ("" if APP_URL else "unset: no Open in Hermes button")),
         ("ok", "session", args.session or (ok and main_session(args.db)) or "-",
          src(args.session, None, "OKO_TAIL_MAIN_ROUTE", "OKO_TAIL_MAIN_SESSION"), "opens on this one"),
         ("FAIL" if autherr else "ok", "auth", autherr and "invalid" or auth_mode(auth), authenv,
@@ -848,7 +868,8 @@ def boot_cfg(args, sess):
     """The page's boot config, also served as GET /cfg for clients that render their own UI."""
     return {"session": sess, "main": main_session(args.db), "agent": AGENT, "ms": int(args.interval * 1000),
             "sessions": sessions_list(args.db), "peers": PEERS, "owner": OWNER[1], "brand": bool(brand_type()),
-            "approve_bar": APPROVE_BAR, "share": bool(getattr(args, "shares", SHARES))}
+            "approve_bar": APPROVE_BAR, "share": bool(getattr(args, "shares", SHARES)),
+            **({"app_url": APP_URL} if APP_URL else {})}
 
 
 def page(args, sess):
@@ -1964,6 +1985,8 @@ def handle_post(args, path, origin, host, raw, root=SKILLS):
 
 
 def serve(args):
+    if APP_URL_ERROR:
+        print("oko-tail: warning: " + APP_URL_ERROR, file=sys.stderr)
     try:
         auth = auth_config()
     except (OSError, ValueError) as e:

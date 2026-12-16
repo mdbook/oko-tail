@@ -64,7 +64,8 @@ def site():
     port = free_port()
     srv = subprocess.Popen([sys.executable, str(ROOT / "oko-tail.py"), "--serve", str(port), "--db", db, "--session", "main",
                             "--gateway", f"http://127.0.0.1:{gw.server_address[1]}", "--env", os.devnull],
-                           stderr=subprocess.DEVNULL, env={**os.environ, "HERMES_HOME": d})
+                           stderr=subprocess.DEVNULL, env={**os.environ, "HERMES_HOME": d,
+                                                          "OKO_TAIL_APP_URL": "https://hermes.example.com/"})
     url = f"http://127.0.0.1:{port}/?session={SID}"
     for _ in range(50):
         try:
@@ -82,6 +83,48 @@ def box(page, sel):
 
 def overlaps(a, b):
     return a["l"] < b["r"] - 1 and b["l"] < a["r"] - 1 and a["t"] < b["b"] - 1 and b["t"] < a["b"] - 1
+
+
+@pytest.mark.parametrize("width,height", [(390, 844), (1440, 900)])
+def test_app_link(site, request, width, height):
+    from playwright.sync_api import sync_playwright
+    shots = request.config.getoption("--shots")
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page(viewport={"width": width, "height": height})
+        page.goto(site)
+        page.wait_for_selector("#sessname")
+        if width < 700:
+            assert page.is_hidden("#app")
+            page.click("#overflow")
+        link = page.get_by_role("link", name="Open in Hermes", exact=True)
+        assert link.is_visible()
+        assert link.get_attribute("href") == "https://hermes.example.com/"
+        assert link.get_attribute("target") == "_blank"
+        assert link.get_attribute("rel") == "noopener noreferrer"
+        assert page.locator("#stats + #app + #browse").count() == 1
+        icons = box(page, "#app,#browse,#share,#find,#theme")
+        assert len(icons) == 5
+        assert abs(icons[0]["t"] - icons[1]["t"]) < 1, icons
+        if width < 700:
+            stats = box(page, "#stats")[0]
+            assert all(rect["t"] >= stats["b"] for rect in icons), icons
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        for rect in box(page, "#actions a,#actions button"):
+            assert 0 <= rect["l"] < rect["r"] <= width
+        if shots:
+            os.makedirs(shots, exist_ok=True)
+            page.screenshot(path=os.path.join(shots, f"build-app-{width}x{height}.png"), animations="disabled")
+        # The same view with unset config must not build a link at all.
+        page.evaluate("""async()=>{
+            const {mount}=await import('./view.js');
+            const cfg=JSON.parse(document.getElementById('cfg').textContent);
+            delete cfg.app_url;
+            window.appLinkView=mount(document.body.appendChild(document.createElement('div')),{cfg});
+        }""")
+        assert page.evaluate("!document.body.lastElementChild.shadowRoot.getElementById('app')")
+        page.evaluate("appLinkView.destroy()")
+        browser.close()
 
 
 @pytest.mark.parametrize("width,height", [(390, 844), (1440, 900)])

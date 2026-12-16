@@ -90,6 +90,7 @@ function skeleton(){
         h('div',{id:'actions'},
           brand?h('img',{id:'brand',src:brand,alt:''}):null,
           btn({id:'stats','aria-haspopup':'dialog',title:'Where the context goes (t)'}),
+          CFG.app_url?h('a',{id:'app',href:CFG.app_url,target:'_blank',rel:'noopener noreferrer',title:'Open in Hermes','aria-label':'Open in Hermes'},ic(null,'M9 2h5v5M14 2 7 9M6 3H2v11h11v-4')):null,
           btn({id:'browse',title:'Memory, skills, cron, and writes waiting on you (b)','aria-label':'What '+AG+' keeps','aria-haspopup':'dialog'},ic(null,'M2.5 3.5h4l1.5 1.5h5.5v7.5h-11ZM2.5 7h11')),
           CFG.share&&SINGLE&&!EMBED?btn({id:'share',title:'Share a read-only copy of this session','aria-label':'Share','aria-haspopup':'dialog'},ic(null,'M8 10V2M5 4.8 8 1.9l3 2.9M4.5 7.5h-1.5v6.5h10v-6.5h-1.5')):null,
           btn({id:'find',title:'Search this session (/)','aria-label':'Search'},ic(null,['circle',{cx:7,cy:7,r:4.6}],'M10.4 10.4 14 14')),
@@ -651,7 +652,7 @@ const overflow=$('overflow'), actions=$('actions');
 function closeActions(){overflow.setAttribute('aria-expanded','false')}
 overflow.onclick=()=>overflow.setAttribute('aria-expanded',String(overflow.getAttribute('aria-expanded')!=='true'));
 actions.addEventListener('click',e=>{
-  if(e.target.closest('button')){closeActions();if(overflow.getClientRects().length)overflow.focus()}
+  if(e.target.closest('button,a')){closeActions();if(overflow.getClientRects().length)overflow.focus()}
 },true); // close before the action opens a dialog, so its return-focus target stays visible
 DT.addEventListener('pointerdown',e=>{if(!actions.contains(e.target)&&!overflow.contains(e.target))closeActions()},SIG);
 DT.addEventListener('keydown',e=>{

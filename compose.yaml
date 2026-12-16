@@ -10,6 +10,7 @@ services:
     restart: unless-stopped
     environment:
       HERMES_HOME: *hermes-home
+      # OKO_TAIL_APP_URL: https://hermes.example.com/ # optional public web app, no credentials or tokens
     volumes:
       - type: bind
         source: *hermes-home
